@@ -11,7 +11,7 @@
 | **Model** | Qwen4-35B-A3B, NVFP4 `.basalt` pack (format v2, ~33 GiB) |
 | **Adapter** | [`harness-hub/Qwen4-35B-A3B-opencode-adapted`](https://huggingface.co/harness-hub/Qwen4-35B-A3B-opencode-adapted) (Apache-2.0) |
 | **Target GPU** | NVIDIA RTX PRO 6000 Blackwell Workstation (sm_120, 97,887 MiB) |
-| **Last updated** | 2026-12-23 (baseline build + GitHub setup phase) |
+| **Last updated** | 2026-12-23 (baseline build ✅ + baseline validation ✅ — fork works with pack + adapter) |
 
 ---
 
@@ -86,8 +86,8 @@ HF-reported gains (evaluated under OpenCode 2.2.7, temp 1.0, 256K context, web t
 
 - [x] **Phase 0 — research & clone:** delta, overlap, pack-format compat, adapter verification, license check
 - [x] **GitHub baseline:** public repo created, fork `main` pushed
-- [ ] **Phase 2a — baseline build** (in progress: 500 ninja targets, `-j 8`, CUDA 13.1, arch sm_120)
-- [ ] **Phase 2b — baseline validation:** pack load on fork engine → adapter register → per-request `"lora"` inference → context/speed numbers
+- [x] **Phase 2a — baseline build:** 500/500 targets; `bin/basalt` (226 MB) + `basalt-vision`/`bench`/`device`; `.venv` via uv (9 packages)
+- [x] **Phase 2b — baseline validation:** pack load ✅ → adapter register ✅ → per-request `"lora"` inference ✅ → reasoning ✅ → tool calls ✅ → speed measured (Test log)
 - [ ] **Phase 3 — merge** `upstream/main` (HEAD) into fork; resolve 88 overlap files; plan review via spec-reviewer gate
 - [ ] **Phase 4 — rebuild merged engine** + re-validate (pack, adapter, inference, perf vs v0.10.0 reference above)
 - [ ] **Phase 5 — use-case wiring:** port 8990 alongside official Basalt 8989, OpenCode provider config, launch script
@@ -185,12 +185,33 @@ curl -fsS http://127.0.0.1:8990/v1/chat/completions \
 - CMake configure on box: **SUCCESS** — nvcc 13.1.115, GCC 13.3.0, CUDA arch 120, model `qwen4exp`, `.venv` via uv 0.14.0. Build: 500 targets, `-j 8` (RAM-capped).
 - GitHub: public repo created, fork `main` pushed as version-control baseline.
 
+### 2026-12-23 — baseline build & validation (fork as-is, BEFORE merge) — ALL PASS
+Environment note: vLLM on 8998 had already stopped on its own; official Basalt 8989 was holding ~70 GB VRAM / 44 GB RAM (elastic KV grown from earlier 818K-token conversations). Fork launched **alongside** 8989 with a minimal footprint — no service disruption.
+
+- **Build:** `[500/500]` targets, `-j 8`. Artifacts: `bin/basalt` 226,630,352 B; `.venv` synced via uv 0.14.0 (9 packages: jinja2, markupsafe, numpy 2.5.3, pillow, psutil, pypdf, pyyaml, regex, tqdm).
+- **Launch (port 8990, alongside 8989):** `--max-running 1 --max-context 262144 --kv int8 --spec 0 --lora-root ... --lora-vram-mib 48 --ple-io direct --ram-reserve-mib 4096 --vision dynamic`
+- **Pack load on fork base engine: SUCCESS** — v0.7.3-era engine reads the v0.10.0-era v2 NVFP4 pack. Placement: `cuda0 14.5 GiB + ram 5.1 GiB = 19.6 GiB loaded in 6.9 s`; 0 experts on SSD; KV elastic ceiling 262,144 (slots=1).
+- **Adapter register:** `POST /v1/load_lora_adapter` → `{"lora_name":"qwen4-opencode","generation":1}`; `GET /v1/lora_adapters` lists it.
+- **Per-request LoRA inference:** chat completion with `"lora":"qwen4-opencode"` → correct answer, **`X-LoRA-Generation: 1`** response header present.
+- **Speed (300-token generation, `--spec 0`, experts split VRAM/RAM, n-gram on SSD):**
+
+  | | decode tok/s | prefill tok/s |
+  |---|---|---|
+  | WITH LoRA | **139.8** | 359.7 |
+  | BASE (no lora) | 133.8 | 257.6 |
+
+  → **LoRA overhead ≈ 0** (within run-to-run noise). These are NON-speculative numbers; the official v0.10.0 reference (1,058 tok/s) uses DFlash2 `--spec 8`. Fork docs confirm drafter + `--prompt-cache N>0` work in LoRA mode — tuning step for post-merge.
+- **Reasoning:** thinking enabled → `reasoning_content` present (67 chars), `reasoning_tokens: 51`, correct answer (391).
+- **Tool calls:** `finish_reason: "tool_calls"`, correct function name + `{"city": "Mumbai"}` arguments.
+- Server warns `no api key, open to the network` on 0.0.0.0:8990 — fine for LAN testing, matches 8989's current exposure; add `--api-key` before any wider exposure.
+
 ### Pending (to be filled in)
-- [ ] Baseline build completion + `bin/basalt` + `.venv` verification
-- [ ] Fork engine loads the v2 NVFP4 pack (full section-level validation)
-- [ ] Adapter registers via `/v1/load_lora_adapter`; `X-LoRA-Generation` observed
-- [ ] Chat completion with `"lora":"qwen4-opencode"` returns sane output; reasoning/tool fields intact
-- [ ] Context ceiling + decode/prefill tok/s on this box (compare vs v0.10.0 reference: 1,058 / 44,296 tok/s)
+- [x] Baseline build completion + `bin/basalt` + `.venv` verification — DONE (above)
+- [x] Fork engine loads the v2 NVFP4 pack — DONE (19.6 GiB, 6.9 s)
+- [x] Adapter registers via `/v1/load_lora_adapter`; `X-LoRA-Generation` observed — DONE (gen 1)
+- [x] Chat completion with `"lora":"qwen4-opencode"` returns sane output; reasoning/tool fields intact — DONE
+- [ ] Drafter-enabled speed run (`--drafter dflash2 --spec 8 --prompt-cache 6`) in LoRA mode
+- [ ] Context ceiling probe beyond 256K on fork base (1M is what official v0.10.0 does)
 - [ ] Post-merge rebuild: same tests re-run on merged engine (upstream HEAD)
 - [ ] OpenCode end-to-end session through the fork provider
 

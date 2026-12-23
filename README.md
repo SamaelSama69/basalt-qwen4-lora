@@ -1,125 +1,213 @@
-# Basalt: runtime LoRA and prefix caching for Qwen4-35B-A3B
+# Basalt Qwen4 LoRA — runtime LoRA for Qwen4-35B-A3B on Blackwell
 
-Fork of [Basalt (`7e8de8d`)](https://github.com/jesdga95/basalt/commit/7e8de8d2789489b3d27710851edc809abe1d0547) that adds hot-swappable runtime PEFT LoRA adapters (including routed MoE experts) and generation-isolated in-memory prefix caching for `Qwen4-35B-A3B` NVFP4/MXFP8 packs.
+> **What this is:** a merge of the [ReGo2552/basalt-qwen4-lora](https://github.com/ReGo2552/basalt-qwen4-lora) runtime-PEFT-LoRA fork of [Basalt](https://github.com/jesdga95/basalt) with the **latest upstream Basalt** (post-v0.11.0), tuned for one specific production setup: a single-user [OpenCode](https://opencode.ai) coding agent on a local RTX PRO 6000 Blackwell, serving a Qwen4-35B-A3B NVFP4 pack with the Hugging Face **OpenCode harness LoRA adapter** hot-swappable at runtime.
+>
+> **Status:** 🚧 baseline build in progress → merge with upstream HEAD pending. See [Status board](#status-board) and [Test log](#test-log-living). This README is kept current with measured facts as work proceeds.
 
-Load and unload adapters over HTTP while the server is running, select an adapter per request with `"lora"`, and reuse warm conversation prefixes in memory without leaking KV state across the base model or different adapter loads.
+| | |
+|---|---|
+| **License** | MIT (upstream Basalt © 2026 Jesús Gulfo; LoRA fork © ReGo2552) |
+| **Engine base** | Basalt `v0.7.3-471-g7e8de8d2` + LoRA stack (22 commits) — *merging to upstream HEAD `f236ba1d` (post-v0.11.0)* |
+| **Model** | Qwen4-35B-A3B, NVFP4 `.basalt` pack (format v2, ~33 GiB) |
+| **Adapter** | [`harness-hub/Qwen4-35B-A3B-opencode-adapted`](https://huggingface.co/harness-hub/Qwen4-35B-A3B-opencode-adapted) (Apache-2.0) |
+| **Target GPU** | NVIDIA RTX PRO 6000 Blackwell Workstation (sm_120, 97,887 MiB) |
+| **Last updated** | 2026-12-23 (baseline build + GitHub setup phase) |
 
-## What this fork supports
+---
 
-### Adapter modules
+## Provenance & attribution
 
-Basalt applies low-rank deltas in memory across all four module families of `Qwen4-35B-A3B` (including routed expert down projections before CPU/GPU result reduction, with coalesced FP32 `[expert, rank, embd]` layout for GPU PCIe reads and CPU SIMD):
+| Layer | Source | License |
+|---|---|---|
+| Inference engine | [jesdga95/basalt](https://github.com/jesdga95/basalt) — local engine for NVIDIA Blackwell | MIT, © 2026 Jesús Gulfo |
+| Runtime LoRA + prefix caching | [ReGo2552/basalt-qwen4-lora](https://github.com/ReGo2552/basalt-qwen4-lora) (fork of Basalt `7e8de8d`) | MIT |
+| This merge & tuning | Sham Solanki, Dec 2026 | MIT |
+| LoRA adapter weights | [harness-hub/Qwen4-35B-A3B-opencode-adapted](https://huggingface.co/harness-hub/Qwen4-35B-A3B-opencode-adapted) | Apache-2.0 |
+| Model pack | Qwen4-35B-A3B NVFP4 Basalt pack | per Qwen/Upstream terms |
 
-| Module | Supported PEFT targets |
-| --- | --- |
-| Full attention (QSA) | `self_attn.q_proj`, `self_attn.k_proj`, `self_attn.v_proj`, `self_attn.o_proj` |
-| DeltaNet (GDN) | `linear_attn.out_proj` |
-| Shared expert | `mlp.shared_expert.down_proj` |
-| Routed experts | `mlp.experts.down_proj` via `target_parameters` |
+The fork's original README is preserved as [`README-fork.md`](README-fork.md).
 
-**Requirements and limits:**
-- Target model: `Qwen4-35B-A3B`, single GPU, expert pool enabled (do not pass `--no-pool`), uniform native `NVFP4` or `MXFP8` experts on every routed target layer.
-- Standard PEFT LoRA only (no DoRA, rsLoRA, adapter bias, vision targets, or `lm_head`).
-- One active text request at a time (`--max-running 1`); additional requests queue.
-- Memory bounds: configurable `1-105 MiB` VRAM for ordinary factors (`--lora-vram-mib`, default `105`; use `--lora-vram-mib 4` for `OpenUncensored`/`nchapman` to free ~100 MiB VRAM / ~197 expert slots on 8 GB GPUs), up to `8` loaded generations and `512 MiB` combined host FP32 factors, and one shared `160 MiB` mapped host window (`cudaHostAllocMapped`) for the active routed adapter.
+## Why this fork exists
 
-### Prefix caching with runtime LoRA
+Official Basalt has **no LoRA support**: feature request [jesdga95/basalt#418](https://github.com/jesdga95/basalt/issues/418) is open, and both candidate PRs were closed unmerged — [#1897](https://github.com/jesdga95/basalt/pull/1897) (runtime `--lora`, closed Dec 20 2026: conflicts + quiet) and [#1481](https://github.com/jesdga95/basalt/pull/1481) (merge-at-load, closed Dec 19 2026: CI build failures + missing KLD validation). The ReGo2552 fork adds hot-swappable runtime PEFT LoRA for exactly this model family; this repo rebases that capability onto the **latest** engine so we keep both LoRA and current upstream fixes/perf work.
 
-- Every adapter load receives a monotonic process-local `generation` ID (returned in the load response and in the `X-LoRA-Generation` header). Generation `0` is the base model.
-- Live KV state and parked RAM checkpoints are strictly keyed by `generation`. Switching between `base` and an adapter, or unloading and reloading the same adapter name, never reuses another generation's prefix.
-- Disk conversation cache stays disabled in LoRA mode.
-- Direct decoding (`--spec 0` or `--spec 1`) enables in-memory prefix reuse by default.
-- Speculative decoding with prefix reuse requires naming a supported drafter (`--drafter mtp` or `--drafter dflash2`) and explicitly passing a positive `--prompt-cache N`. Uninterrupted same-generation live continuations preserve `DFlash 2` context state automatically; any adapter switch, reload, checkpoint rewind, or parked restore resets speculative state cleanly.
+## Hardware & software environment (confirmed)
 
-## Build
+Measured on the deployment box, 2026-12-23:
 
-Requires an NVIDIA Blackwell GPU (`sm_120`) with CUDA 13.0+, CMake 3.30+, and Python 3.12+. Use Ninja + GCC 13+ on Linux/WSL2, or Visual Studio 2022 (MSVC 19.44+) with CUDA integration on Windows (or trigger the included `.github/workflows/build-windows-qwen4.yml` GitHub Actions workflow to build a standalone `windows-x64` release ZIP). See [docs/building.md](docs/building.md) and [docs/models/qwen4-lora-windows.md](docs/models/qwen4-lora-windows.md).
+| Component | Value |
+|---|---|
+| GPU | NVIDIA RTX PRO 6000 Blackwell Workstation Edition, 97,887 MiB (sm_120) |
+| Driver | 610.43.02 |
+| CUDA toolkit | 13.1 (`/usr/local/cuda-13.1`; fork release CI pins 13.0.2 — 13.1 satisfies "or newer") |
+| CPU | AMD Ryzen Threadripper PRO 9995WX (96 cores / 192 threads) |
+| RAM | 125 GiB (134,290,944,000 B) |
+| OS | Ubuntu 24.04, kernel-reported GCC 13.3.0 |
+| Build tools | cmake 4.5.1, ninja 1.13.2, uv 0.14.0 (venv `~/.build-tools`), Python 3.12.3 |
+| Disk | 1.8 TB NVMe, **37 GB free (98% used)** — build artifacts must stay lean |
 
-```sh
-git clone https://github.com/ReGo2552/basalt-qwen4-lora.git
+## Model & adapter facts (confirmed)
+
+**Pack:** `Qwen4-35B-A3B-NVFP4.basalt` — header magic `BASALTMF`, **format version 2**, ~33 GiB on disk, API alias `Qwen4-35B-A3B-AWQ-W4A16`, native context **1,048,576 tokens**. The fork's base engine reads version-2 packs (`kModelVersion = 2` at `7e8de8d`), so pack compatibility at the format level is confirmed; full-load validation is pending (see Test log).
+
+**Reference numbers — official Basalt v0.10.0 serving this same pack on this same box** (from `/metrics`, Dec 23 2026; kept here as the comparison baseline for the fork):
+
+| Metric | Value |
+|---|---|
+| Best decode | **1,058.1 tok/s** (single request, 546 output tokens) |
+| Best prefill | **44,296 tok/s** (20,456-token prompt read) |
+| Elastic KV ceiling (with co-tenant load) | 2,673,492 tokens |
+| KV format | int8; ~13 KB/token at the ceiling (~35 GB) |
+| Expert cache | 17,282 MiB, 10,240 expert slots resident |
+| Serving totals that day | 1,015 requests, 167.9 M prompt tokens, 161.6 M cache-reused |
+
+**Adapter:** `harness-hub/Qwen4-35B-A3B-opencode-adapted` — PEFT LoRA, **r=32, alpha=64, dropout=0**, `target_modules = [q_proj, o_proj, k_proj, v_proj]` (the 10 full-attention layers; experts, linear-attention and vision tower were frozen during RL). `adapter_model.safetensors` = **27,537,056 B (~26.3 MiB)**. Verified to match the fork's supported QSA targets exactly.
+
+HF-reported gains (evaluated under OpenCode 2.2.7, temp 1.0, 256K context, web tools off — cited, not yet re-measured here):
+
+- SWE-bench Pro (hard): **24–34% fewer output tokens** per solved attempt (0.72×/0.66×/0.76× at low/high/xhigh); accuracy −2.6/−2.6/+1.3 pts vs base.
+- Terminal-Bench 2.1: **30–45% fewer output tokens** (0.55×/0.58×/0.70×); −3.0/−1.4/+2.4 pts.
+- 9–15% fewer tool calls per solved attempt.
+
+## Merge status (living section)
+
+| Fact | Value |
+|---|---|
+| Fork base (merge-base with upstream) | `7e8de8d` = `v0.7.3-471-g7e8de8d2` |
+| Fork-specific commits | **22** (several wide: 50 files/+1427, 43/+1915, 27/+958, 28/+713, 7/+4309) |
+| Upstream target | HEAD `f236ba1d` (post-**v0.11.0** release `14a54d72`) — user decision 2026-12-23 |
+| Upstream delta from fork base | **1,477 commits** (749 to v0.10.0; 728 from v0.10.0 to HEAD) |
+| Files changed by fork | 137 |
+| Files changed by upstream (to v0.10.0 / HEAD) | 1,276 / — |
+| **Overlap (conflict surface)** | **88 files** vs HEAD (73 vs v0.10.0) — core `qwen4exp` decode/prefill/verify/kernels/load + serve handlers |
+| Strategy | single `git merge upstream/main` into the fork; resolve the 88 overlaps once (preferred over rebasing 22 wide commits) |
+
+## Status board
+
+- [x] **Phase 0 — research & clone:** delta, overlap, pack-format compat, adapter verification, license check
+- [x] **GitHub baseline:** public repo created, fork `main` pushed
+- [ ] **Phase 2a — baseline build** (in progress: 500 ninja targets, `-j 8`, CUDA 13.1, arch sm_120)
+- [ ] **Phase 2b — baseline validation:** pack load on fork engine → adapter register → per-request `"lora"` inference → context/speed numbers
+- [ ] **Phase 3 — merge** `upstream/main` (HEAD) into fork; resolve 88 overlap files; plan review via spec-reviewer gate
+- [ ] **Phase 4 — rebuild merged engine** + re-validate (pack, adapter, inference, perf vs v0.10.0 reference above)
+- [ ] **Phase 5 — use-case wiring:** port 8990 alongside official Basalt 8989, OpenCode provider config, launch script
+- [ ] **Phase 6 — docs & review:** README kept current, architecture review, final summary
+
+## Building from source
+
+```bash
+# tools (once): cmake >= 3.30, ninja, uv, gcc >= 13, CUDA >= 13.0 toolkit
+git clone https://github.com/SamaelSama69/basalt-qwen4-lora.git
 cd basalt-qwen4-lora
-cmake --preset release -DBASALT_MODELS=qwen4exp -DBUILD_TESTING=ON
-cmake --build --preset release
+
+export PATH="$HOME/.build-tools/bin:$PATH"        # cmake / ninja / uv
+export CUDA_HOME=/usr/local/cuda-13.1
+
+cmake --preset release \
+  -DBASALT_MODELS=qwen4exp \
+  -DCMAKE_CUDA_ARCHITECTURES=120 \
+  -DBUILD_TESTING=OFF \
+  -DBASALT_UV="$HOME/.build-tools/bin/uv" \
+  -DCMAKE_CUDA_COMPILER=/usr/local/cuda-13.1/bin/nvcc
+
+cmake --build build -j 8      # -j caps RAM: each nvcc/g++ compile can take ~1 GB
 ```
 
-The build outputs `bin/basalt` on Linux/WSL2 and `bin\basalt.exe` on Windows.
+Outputs: `bin/basalt` (engine) and `.venv` (Python server env via `uv sync --locked --inexact`). Configure on the deployment box took 2.5 s; the qwen4exp-only build is **500 ninja targets**.
 
-## Quickstart: serving an adapter on RTX 5060 8 GB
+## Running with the LoRA adapter
 
-Place each adapter in its own subfolder inside a trusted `--lora-root` directory (regular `adapter_config.json` and `adapter_model.safetensors` files, not symlinks).
-
-### Native Windows (48 GB RAM, recommended: 256K + PLE in RAM + 0 SSD spill)
-
-```powershell
-$Pack = "G:\models\Qwen4-35B-A3B-Basalt\Qwen4-35B-A3B-NVFP4.basalt"
-$LoraRoot = "G:\models\Qwen4-35B-A3B-Basalt\adapters"
-
-.\bin\basalt.exe serve $Pack `
-  --alias qwen4-35b-a3b-nvfp4 --host 127.0.0.1 --port 8080 `
-  --max-running 1 --max-context 262144 `
-  --kv nvfp4 --kv-resident 20480 --ple-io ram --ram-reserve-mib 3072 --pool-workers 4 `
-  --drafter dflash2 --spec 8 --prompt-cache 6 `
-  --lora-root $LoraRoot --lora-vram-mib 4
+```bash
+# adapters live in subfolders of --lora-root (adapter_config.json + adapter_model.safetensors)
+bin/basalt serve /path/to/Qwen4-35B-A3B-NVFP4.basalt \
+  --alias Qwen4-35B-A3B-AWQ-W4A16 \
+  --host 0.0.0.0 --port 8990 \
+  --max-running 1 --max-context 262144 \
+  --kv int8 \
+  --drafter dflash2 --spec 8 --prompt-cache 6 \
+  --lora-root /path/to/adapters-root \
+  --lora-vram-mib 32 \
+  --vision dynamic --gpu 0
 ```
 
-Use `--drafter dflash2 --spec 8` for peak long-context throughput (`92-113 tok/s` at 32.5K, `TTFT 0.35-0.36 s`) or `--drafter mtp --spec 4` for faster short single-turn responses (`78-86 tok/s`). For `trial-14` (`66.4 MiB` ordinary), pass `--lora-vram-mib 68` or omit the flag (default `105`).
+Register the adapter once the server is ready (idle):
 
-### WSL2 (~23 GiB guest RAM: 128K + MTP keeps 0 experts on SSD)
-
-```sh
-./bin/basalt serve "$PACK" \
-  --alias qwen4-35b-a3b-nvfp4 --host 127.0.0.1 --port 8080 \
-  --max-running 1 --max-context 131072 \
-  --kv nvfp4 --kv-resident 20480 --ple-io direct --pool-workers 4 \
-  --drafter mtp --spec 4 --prompt-cache 6 \
-  --lora-root "$LORA_ROOT" --lora-vram-mib 4
-```
-
-### Register and select an adapter
-
-Once `[server] weights  loaded` appears, register an adapter while the server is idle:
-
-```sh
-curl -fsS http://127.0.0.1:8080/v1/load_lora_adapter \
+```bash
+curl -fsS http://127.0.0.1:8990/v1/load_lora_adapter \
   -H 'Content-Type: application/json' \
-  -d '{"lora_name":"OpenUncensored"}'
+  -d '{"lora_name":"qwen4-opencode"}'
 ```
 
-Select it per request by adding `"lora": "OpenUncensored"` to `POST /v1/chat/completions` (requests without `"lora"` run the base model; verify `X-LoRA-Generation` in the response headers). Unload via `POST /v1/unload_lora_adapter` with the same JSON body.
+Select it per request (requests **without** `"lora"` run the base model):
 
-## Tested adapters
+```bash
+curl -fsS http://127.0.0.1:8990/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"Qwen4-35B-A3B-AWQ-W4A16","lora":"qwen4-opencode",
+       "messages":[{"role":"user","content":"Reply with OK only"}]}'
+```
 
-| Local folder | Adapter | Rank | Routed layers | Footprint (FP32) | Minimum `--lora-vram-mib` |
-| --- | --- | ---: | ---: | --- | ---: |
-| `trial-14` | [ARA, first release](https://huggingface.co/rockerBOO/Qwen4-35B-A3B-heretic-ara-lora/tree/66775e2a78b790da56612f521cb99fef810e4a66/trial-14) | 50 | 0 | 66.4 MiB ordinary, 0 routed | 67 |
-| `OpenUncensored` | [FP32, `9ee1c4d`](https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-LoRA/tree/9ee1c4d4a1857b24a48693361224671d3b54e30c) | 2 | 26 | 1.7 MiB ordinary, 130.0 MiB routed | 2 (use 4) |
-| `nchapman` | [Heretic, BF16, `42da444`](https://huggingface.co/nchapman/Qwen4-35B-A3B-Heretic-LoRA/tree/42da444aaa30ef26484db17e8960667bc9067ecc) | 2 | 31 | 2.1 MiB ordinary, 155.0 MiB routed | 3 (use 4) |
+**OpenCode wiring** (V2 config — the model `body` injects the per-request `lora` key):
 
-## Measured performance (RTX 5060 8 GB, Ryzen 5 5600, 48 GB DDR4)
+```jsonc
+"qwen4-lora": {
+  "name": "Qwen 4 + OpenCode harness LoRA (Basalt fork, :8990)",
+  "package": "aisdk:@ai-sdk/openai-compatible",
+  "settings": { "baseURL": "http://192.168.10.3:8990/v1", "apiKey": "not-needed" },
+  "models": {
+    "Qwen4-35B-A3B-AWQ-W4A16": {
+      "name": "Qwen4 35B A3B + harness LoRA",
+      "modelID": "Qwen4-35B-A3B-AWQ-W4A16",
+      "body": { "lora": "qwen4-opencode" },
+      "limit": { "context": 262144, "output": 16384 },
+      "capabilities": { "tools": true, "input": ["text", "image"], "output": ["text"] },
+      "compatibility": { "reasoningField": "reasoning_content" }
+    }
+  }
+}
+```
 
-Single-slot auto placement (`--kv nvfp4 --kv-resident 20480 --pool-workers 4 --prompt-cache 6`), `temperature=0`, `enable_thinking=False`, 256 generated tokens, 3-turn 32.5K conversation (`T1` cold, `T2`/`T3` warm with ~33K cached tokens):
+### Hard constraints of the fork's LoRA mode (from `data/flags.toml` + fork README)
 
-### Native Windows (`--ple-io ram --ram-reserve-mib 3072`, 48 GB RAM, 0 experts on SSD)
+- **`--max-running 1`** — one active text request; others queue. (The official engine runs 32 slots; this is the price of runtime LoRA on this fork.)
+- Disk conversation cache is **off** in LoRA mode; in-memory prefixes are isolated per adapter load ("generation"), so switching base↔adapter never reuses another generation's KV.
+- Prefix reuse with speculation requires `--drafter mtp|dflash2` **and** explicit `--prompt-cache N > 0`; `--spec 0/1` gives direct (non-reusing) mode.
+- Standard PEFT LoRA only: no DoRA, rsLoRA, adapter bias, vision targets, or `lm_head`.
+- Single GPU, expert pool enabled (no `--no-pool`), uniform NVFP4/MXFP8 experts.
+- `--lora-vram-mib` (1–105, default 105) reserves VRAM for non-routed FP32 factors **before** expert-cache sizing; oversized adapters fail to register.
 
-| Profile | Adapter | VRAM expert slots | Short Go / RU decode | 32.5K cold prefill / decode | 32.5K warm T2 / T3 decode (TTFT) |
-| --- | --- | ---: | ---: | ---: | ---: |
-| 256K DFlash 2 (no `--lora-root`) | `base` | 1,317 | 73.0 / 70.3 tok/s | 3,460 / 85.4 tok/s | 96.4 / 125.0 tok/s (0.38-0.41 s) |
-| **256K DFlash 2 (`--lora-vram-mib 4`)** | `OpenUncensored` | **1,338** | **72.8 / 69.4 tok/s** | **2,070 / 92.5 tok/s** | **104.6 / 112.6 tok/s (0.35-0.36 s)** |
-| 256K DFlash 2 (`--lora-vram-mib 105`) | `OpenUncensored` | 1,141 | 67.6 / 66.9 tok/s | 2,210 / 82.2 tok/s | 96.1 / 106.3 tok/s (0.38-0.41 s) |
-| **256K MTP (`--lora-vram-mib 4`)** | `OpenUncensored` | **1,307** | **81.2 / 78.4 tok/s** | **2,149 / 77.5 tok/s** | **76.8 / 105.7 tok/s (0.44-0.46 s)** |
-| **256K MTP (`--lora-vram-mib 4`)** | `nchapman` | 1,307 | **86.0 / 70.9 tok/s** | 2,157 / 80.5 tok/s | 86.7 / 101.3 tok/s (0.42 s) |
-| 128K MTP (`--lora-vram-mib 4`) | `OpenUncensored` | 1,385 | 81.7 / 74.7 tok/s | 2,854 / 81.6 tok/s | 89.4 / 109.4 tok/s (0.41-0.47 s) |
+## Test log (living — appended as runs happen)
 
-### WSL2 (`--ple-io direct`, ~23 GiB guest RAM)
+### 2026-12-23 — environment & artifact verification
+- Pack header verified on box: magic `BASALTMF`, **version 2**, 33 GiB → readable by fork base engine (format-level).
+- Adapter downloaded & config verified: PEFT LORA, r=32, α=64, dropout 0, targets `[q_proj, o_proj, k_proj, v_proj]`, base `Qwen/Qwen4-35B-A3B`, CAUSAL_LM. Files: `adapter_config.json` (1,149 B), `adapter_model.safetensors` (27,537,056 B).
+- Fork cloned (blobless) to Windows workdir; delta analysis: 22 fork commits vs 1,477 upstream; 88-file overlap vs HEAD.
+- CMake configure on box: **SUCCESS** — nvcc 13.1.115, GCC 13.3.0, CUDA arch 120, model `qwen4exp`, `.venv` via uv 0.14.0. Build: 500 targets, `-j 8` (RAM-capped).
+- GitHub: public repo created, fork `main` pushed as version-control baseline.
 
-| Profile | Adapter | Experts on SSD | Short Go / RU decode | 32.5K cold prefill / decode | 32.5K warm T2 / T3 decode (TTFT) |
-| --- | --- | ---: | ---: | ---: | ---: |
-| 128K MTP (`--lora-root`) | `OpenUncensored` | **0** | 86.6 / 73.8 tok/s | 1,082 / 82.4 tok/s | 91.5 / 113.5 tok/s (0.36-0.40 s) |
-| 256K MTP (`--lora-root`) | `OpenUncensored` | 905 (1.5 GiB) | 38.5 / 49.7 tok/s | 782 / 57.7 tok/s | 69.5 / 83.0 tok/s (0.51-0.53 s) |
-| 256K DFlash 2 (`--lora-root`) | `OpenUncensored` | 1,296 (2.1 GiB) | 30.9 / 39.5 tok/s | 687 / 61.2 tok/s | 65.9 / 81.1 tok/s (0.50-0.53 s) |
+### Pending (to be filled in)
+- [ ] Baseline build completion + `bin/basalt` + `.venv` verification
+- [ ] Fork engine loads the v2 NVFP4 pack (full section-level validation)
+- [ ] Adapter registers via `/v1/load_lora_adapter`; `X-LoRA-Generation` observed
+- [ ] Chat completion with `"lora":"qwen4-opencode"` returns sane output; reasoning/tool fields intact
+- [ ] Context ceiling + decode/prefill tok/s on this box (compare vs v0.10.0 reference: 1,058 / 44,296 tok/s)
+- [ ] Post-merge rebuild: same tests re-run on merged engine (upstream HEAD)
+- [ ] OpenCode end-to-end session through the fork provider
 
-Full methodology, Windows vs WSL2 analysis, and raw JSON results live in [Test 16 of `qwen4-35b-a3b-8gb-lab`](https://github.com/ReGo2552/qwen4-35b-a3b-8gb-lab/blob/main/tests/16-basalt-lora-prefix-cache-8gb/REPORT.md).
+## Repository layout
 
-## License
+```
+src/, include/        engine (basalt, basalt-bench, basalt-vision) — LoRA: src/models/qwen4exp/{lora,kernels}, decode/prefill hooks
+serve/                Python server (OpenAI/Anthropic API, stats page) — LoRA: serve/lora.py
+tools/                converter, .basalt reader, quality suite
+tests/                parity/unit tests incl. QSA/routed/shared LoRA parity
+README-fork.md        original ReGo2552 fork README (preserved)
+```
 
-[MIT](LICENSE). See [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES). Model and adapter weights are obtained separately under their own licenses.
+## Links
+
+- Upstream engine: https://github.com/jesdga95/basalt
+- LoRA fork: https://github.com/ReGo2552/basalt-qwen4-lora
+- Adapter: https://huggingface.co/harness-hub/Qwen4-35B-A3B-opencode-adapted
+- HF harness-adapters blog: https://huggingface.co/blog/qwen4-harness-adapters
+- Basalt LoRA feature request: https://github.com/jesdga95/basalt/issues/418

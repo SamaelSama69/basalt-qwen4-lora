@@ -89,6 +89,7 @@ HF-reported gains (evaluated under OpenCode 2.2.7, temp 1.0, 256K context, web t
 - [x] **Phase 2a — baseline build:** 500/500 targets; `bin/basalt` (226 MB) + `basalt-vision`/`bench`/`device`; `.venv` via uv (9 packages)
 - [x] **Phase 2b — baseline validation:** pack load ✅ → adapter register ✅ → per-request `"lora"` inference ✅ → reasoning ✅ → tool calls ✅ → speed measured (Test log)
 - [ ] **Phase 3 — merge** `upstream/main` (HEAD) into fork; resolve 88 overlap files; plan review via spec-reviewer gate
+- [ ] **Phase 3b — Batch-LoRA enablement (NEW, user requirement "max running 64 + fix this lora limitation"):** audit fork's LoRA hooks for batch-row coverage → single-active-generation batch design (all requests share `qwen4-opencode`; mixed adapters refuse/serialize) → relax Python/C++ solo gates → drafter interaction → parity + new batch-correctness tests. Fallbacks: solo-LoRA + batch-non-LoRA hybrid, or solo-only documented.
 - [ ] **Phase 4 — rebuild merged engine** + re-validate (pack, adapter, inference, perf vs v0.10.0 reference above)
 - [ ] **Phase 5 — use-case wiring:** port 8990 alongside official Basalt 8989, OpenCode provider config, launch script
 - [ ] **Phase 6 — docs & review:** README kept current, architecture review, final summary
@@ -169,7 +170,7 @@ curl -fsS http://127.0.0.1:8990/v1/chat/completions \
 
 ### Hard constraints of the fork's LoRA mode (from `data/flags.toml` + fork README)
 
-- **`--max-running 1`** — one active text request; others queue. (The official engine runs 32 slots; this is the price of runtime LoRA on this fork.)
+- **`--max-running 1`** — one active text request; others queue. ⚠️ **User requirement: up to 64 concurrent with the adapter** — this is the fork's design limit (solo session only; batch slots carry no generation). Phase 3b (Batch-LoRA enablement) is scoped to lift it via a single-active-generation batch design; until that lands, 64 slots + LoRA are mutually exclusive. (The official engine runs 32 slots but has no LoRA at all.)
 - Disk conversation cache is **off** in LoRA mode; in-memory prefixes are isolated per adapter load ("generation"), so switching base↔adapter never reuses another generation's KV.
 - Prefix reuse with speculation requires `--drafter mtp|dflash2` **and** explicit `--prompt-cache N > 0`; `--spec 0/1` gives direct (non-reusing) mode.
 - Standard PEFT LoRA only: no DoRA, rsLoRA, adapter bias, vision targets, or `lm_head`.

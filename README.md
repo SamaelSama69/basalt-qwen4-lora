@@ -206,6 +206,16 @@ Environment note: vLLM on 8998 had already stopped on its own; official Basalt 8
 - **Tool calls:** `finish_reason: "tool_calls"`, correct function name + `{"city": "Mumbai"}` arguments.
 - Server warns `no api key, open to the network` on 0.0.0.0:8990 — fine for LAN testing, matches 8989's current exposure; add `--api-key` before any wider exposure.
 
+- **Pre-merge spec-8 measurement** (fork-main; recorded for post-merge attribution). Exact command for the like-for-like Phase 4 re-run:
+  `bin/basalt serve <pack> --alias Qwen4-35B-A3B-AWQ-W4A16 --host 0.0.0.0 --port 8990 --max-running 1 --max-context 262144 --kv int8 --drafter dflash2 --spec 8 --prompt-cache 6 --lora-root /home/server/Documents/Sham/basalt-lora-adapters --lora-vram-mib 48 --ple-io direct --ram-reserve-mib 4096 --vision dynamic --gpu 0` (box env: CUDA 13.1, GCC 13.3; 8990 server PID 77348; same 300-token prompt):
+
+  | | decode tok/s | prefill tok/s | drafts offered/accepted |
+  |---|---|---|---|
+  | WITH LoRA | **257.3** | 655.3 | 328/189 (57.6%) |
+  | BASE | 264.2 | 610.5 | 317/184 (58.0%) |
+
+  spec-8 ≈ 1.84–1.97× over spec-0; LoRA overhead under speculation ≈ 2.6%. Gap vs official v0.10.0 (1,058 tok/s) expected — fork base lacks 749+ upstream qwen4exp optimizations and serves n-gram from SSD (`--ple-io direct`). **257.3 is the Phase-4 attribution baseline.** (8990 server now runs this spec-8 config, PID 77348.)
+
 ### Pending (to be filled in)
 - [x] Baseline build completion + `bin/basalt` + `.venv` verification — DONE (above)
 - [x] Fork engine loads the v2 NVFP4 pack — DONE (19.6 GiB, 6.9 s)

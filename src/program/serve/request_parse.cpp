@@ -318,15 +318,16 @@ Flow Request::parse() {
     }
     if (!runtime_.o.lora_root.empty()) {
         // Single-active-generation validation (Phase 5 policy 1): the bank's selection is engine-wide.
-        // A same-generation bind is a no-op (safe even mid-batch).  In batch mode any other transition is
-        // a mixed window: a keyless TEXT request while an adapter generation is selected is refused
-        // outright (the most likely cause is a client omitting the key - failing loudly beats silently
-        // serving the base model); an image request cannot carry a key (text-only), and any other
-        // generation switch rewrites the shared descriptor arena, so both are busy-gated: refused while
-        // slots decode (the arena rewrite must not race an in-flight replay), allowed once drained.
-        // Solo mode keeps the per-request bind semantics: the FIFO serializes it.
+        // A same-generation bind is a no-op (safe even mid-batch).  In MULTI-SLOT mode (batch > 1; batch 1
+        // and 0 are solo - the FIFO serializes them and a keyless request may run the base model) any
+        // other transition is a mixed window: a keyless TEXT request while an adapter generation is
+        // selected is refused outright (the most likely cause is a client omitting the key - failing
+        // loudly beats silently serving the base model); an image request cannot carry a key (text-only),
+        // and any other generation switch rewrites the shared descriptor arena, so both are busy-gated:
+        // refused while slots decode (the arena rewrite must not race an in-flight replay), allowed once
+        // drained.
         const uint64_t selected = runtime_.slot_session(0).lora_generation();
-        if (runtime_.o.batch > 0 && selected != req_lora) {
+        if (runtime_.o.batch > 1 && selected != req_lora) {
             if (req_lora == 0 && !geni) {
                 std::printf("ERR lora: batch mode runs one adapter generation (generation %llu is selected); "
                             "a text request without a lora key would run the base model - send the key, or "

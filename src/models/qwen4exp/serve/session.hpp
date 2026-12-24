@@ -39,6 +39,7 @@ public:
     int prefill_mixed_chunk_rows() const override { return (int) std::max<int64_t>(e_.o.prefill_chunk, 0); }
     basalt::model::Result prepare() override;
     bool supports_lora() const override;
+    uint64_t lora_generation() const override;
     bool load_lora(uint64_t generation, const std::string& path, std::string& err) override;
     bool unload_lora(uint64_t generation, std::string& err) override;
     bool set_lora(uint64_t generation, std::string& err) override;

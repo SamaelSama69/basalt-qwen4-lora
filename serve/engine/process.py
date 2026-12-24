@@ -44,8 +44,12 @@ Protocol (one line each):
     `more=1` on a BGEN: another request waits to be admitted, so the engine waits briefly for its lines before its next round.
   * solo in a slot (INFO solo_any_slot=1): `SGEN <slot> <max_new> [k=v ...] <ids>` (SGENI with embeddings) is a GEN on
     that slot's own state, answered like a GEN.
-  * solo (INFO lora=1): LORA LOAD <generation> <name>, LORA UNLOAD <generation> -> LORA OK <generation> or
-    LORA ERR <why>. GEN and GENT take lora=<generation>; without the key the engine always binds the base.
+  * runtime LoRA (INFO lora=1, alone or alongside batch_slots=N): LORA LOAD <generation> <name>, LORA UNLOAD
+    <generation> -> LORA OK <generation> or LORA ERR <why> (busy while any slot decodes; changes run between
+    requests). GEN, GENT and BGEN take lora=<generation>.  Single-active-generation batch mode: while an
+    adapter generation is selected, a text request without the key is refused (a silent base-model answer would
+    be a wrong-model failure), and switching generation is refused while slots decode.  Without --lora-root the
+    engine always binds the base.
   * `VRAM [mib]` -> `VRAM k=v ...`; `QUIT` ends the engine.
   * `TRACE` -> `TRACE path=<file>` with a flight recorder dump (`--trace-ring`), or `TRACE ERR <why>` (a dump
     is being written, the recorder is off, the dump did not finish).  At any time, also while a request decodes;

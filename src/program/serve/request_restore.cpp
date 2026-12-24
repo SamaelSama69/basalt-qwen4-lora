@@ -126,11 +126,10 @@ Flow Request::restore() {
     // for the request (the solo one is put back after it)
     slot_b = runtime_.solo_slot >= 0 ? runtime_.solo_slot : runtime_.admit_slot;
     const bool scoped = !runtime_.o.lora_root.empty();
-    // Batch slots do not carry a generation. LoRA uses GEN on the solo session only.
-    if (scoped && slot_b >= 0) {
-        std::printf("ERR runtime LoRA requires the solo session\n");
-        return Flow::error;
-    }
+    // Single-active-generation batch LoRA (Phase 5): a slot-bound request may carry the engine's selected
+    // generation - the bind validation at parse time (request_parse.cpp) refuses keyless text and undrained
+    // switches, and a same-generation bind is a no-op.  The scoped disablers further down (cross-slot
+    // checkpoint sharing, disk tier) stay off in v1: slots restore from their own state or re-read.
     const bool same_generation = runtime_.live_lora_generation == runtime_.request_lora_generation;
     in_slot = runtime_.slot0_solo() && slot_b > 0;
     solo_req = in_slot && runtime_.solo_slot > 0;   // decoded here, solo-style, on the slot's own state
@@ -160,14 +159,31 @@ Flow Request::restore() {
         runtime_.live_ok = false;
         runtime_.cvec_cached = sb.cvec;
         if (sb.cached) {
-            runtime_.live = sb.ids;
-            runtime_.live_imgs = sb.imgs;
-            runtime_.live_ok = runtime_.o.prompt_cache > 0;
-            runtime_.checks = std::move(sb.checks);
-            if (!slot_draft_in(slot_b)) runtime_.live_ok = false;
-            own_partial = same_partial(sb);
-            own_partial_from0 = sb.partial_from0;
-            own_partial_chunk = sb.partial_chunk;
+            if (!scoped || sb.generation == runtime_.request_lora_generation) {
+                runtime_.live = sb.ids;
+                runtime_.live_imgs = sb.imgs;
+                runtime_.live_ok = runtime_.o.prompt_cache > 0;
+                runtime_.checks = std::move(sb.checks);
+                if (!slot_draft_in(slot_b)) runtime_.live_ok = false;
+                own_partial = same_partial(sb);
+                own_partial_from0 = sb.partial_from0;
+                own_partial_chunk = sb.partial_chunk;
+            } else {
+                // Phase 5 generation mismatch: the slot's conversation (and any preempted RAM copy) belongs
+                // to another adapter generation.  Drop it cold - the request re-reads its prompt from zero,
+                // and the full read overwrites whatever the dropped state held.  The bookkeeping clears
+                // below (cached/end_partial/checks) are shared with the offer path.
+                slot_session(slot_b).kv_trim(0);
+                sb.ids.clear();
+                sb.imgs.clear();
+                sb.swap.clear();
+                sb.swap_state.clear();
+                sb.swapped = false;
+                sb.pend.clear();
+                sb.pend_check = -1;
+                sb.pend_anchor = false;
+                sb.generation = 0;
+            }
         }
         sb.cached = false;
         sb.end_partial();

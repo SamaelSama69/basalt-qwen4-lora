@@ -46,12 +46,16 @@ class Binding:
 
 
 def _supported(engine) -> bool:
-    return bool(getattr(engine, "lora_root", None) and not getattr(engine, "batch", 0)
-                and getattr(engine, "info", {}).get("lora") == 1 and hasattr(engine, "lora_command"))
+    # Phase 5 single-active-generation batch mode: the engine advertises lora=1 ALONGSIDE batch_slots=N;
+    # batch requests no longer hold the service FIFO, so the engine's all-slots-drained check guards
+    # generation switches (LORA commands refuse while any slot decodes) instead of the FIFO.
+    return bool(getattr(engine, "lora_root", None) and getattr(engine, "info", {}).get("lora") == 1
+                and hasattr(engine, "lora_command"))
 
 
 def engine_key(engine, sampling) -> str:
-    """Check the pin again *inside* the service FIFO, after any restart, on every pass of this request."""
+    """Check the pin again after any restart, on every pass of this request (inside the service FIFO in solo
+    mode; batch requests do not hold it - the engine's drained check guards the generation switches)."""
     binding = (sampling or {}).get(REQUEST_KEY)
     if binding is None:
         return ""
@@ -115,7 +119,7 @@ class Registry:
             with self.lock:
                 self._expire(engine)
                 if not _supported(engine):
-                    raise ValueError("this engine does not support runtime LoRA in solo mode")
+                    raise ValueError("this engine does not support runtime LoRA")
                 binding = self.entries.get(name)
                 if load:
                     if binding is not None:

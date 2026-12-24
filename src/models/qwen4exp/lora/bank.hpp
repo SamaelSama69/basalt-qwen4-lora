@@ -23,6 +23,10 @@ public:
     bool load(std::uint64_t generation, const std::string& dir, std::string& err);
     bool unload(std::uint64_t generation, std::string& err);
     bool select(std::uint64_t generation, std::string& err);
+    /// The generation currently bound engine-wide (0 = base). Request binds validate against this under
+    /// single-active-generation batch mode: a same-generation select is a no-op (safe mid-batch), any
+    /// other transition rewrites the shared descriptor arena and must not race an in-flight replay.
+    std::uint64_t selected() const { return selected_.value_or(0); }
 
     // Keep room for the incoming generation alongside live ones. Only the mapped window is pinned.
     static uint64_t host_headroom() {

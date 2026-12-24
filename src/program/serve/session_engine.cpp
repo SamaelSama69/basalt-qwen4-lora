@@ -10,11 +10,16 @@ int SessionRuntime::init_before_input() {
         return 1;
     }
     if (!o.lora_root.empty()) {
-        if (!session().supports_lora() || sessions_.size() != 1 || o.conversation_cache_disk_mib) {
+        if (!session().supports_lora() || o.conversation_cache_disk_mib) {
             basalt::log::error("basalt serve", "this start cannot isolate runtime LoRA");
             return 2;
         }
-        basalt::log::info("basalt serve", "runtime LoRA: one request at a time; disk reuse off; %s",
+        // Single-active-generation batch mode (Phase 5): the solo-only "one request at a time" advertisement is
+        // replaced by the shared-generation line when batch slots exist.  The disk-cache disjunct stays: adapter
+        // namespaces are never persisted to the disk tier (its identity hash carries no generation).
+        basalt::log::info("basalt serve", "runtime LoRA: %s; disk reuse off; %s",
+                          o.batch > 0 ? "one adapter generation shared by the batch slots; one generation is selected at a time"
+                                      : "one request at a time",
                           o.prompt_cache > 0 ? "memory prefixes isolated by adapter load" : "memory reuse off");
     }
     // one policy for the solo windows and one for the batch windows, whose rounds cost differently; --reproducible
@@ -147,12 +152,15 @@ void SessionRuntime::print_info() {
     // continuous: the slots are state slots over a KV pool; every request runs in a slot, a lone one too (its window is
     // the solo window), so no request moves between the solo session and a slot
     const bool continuous = o.batch > 0 && !sessions_[0]->kv_pool_line().empty();
-    // A one-slot model may have a KV pool even with one running request. Only advertise the solo
-    // protocol in LoRA mode so the service FIFO covers every command and every pass of a reply.
-    const std::string slots = !o.lora_root.empty() ? " lora=1" : o.batch > 0 ? " batch_slots=" + std::to_string(o.batch) + " slot_cache=" +
+    // A one-slot model may have a KV pool even with one running request. LoRA mode advertises lora=1 ALONGSIDE
+    // the batch words when slots exist: single-active-generation batch sharing (Phase 5). The old solo-only XOR
+    // existed because the service FIFO serialized everything in solo mode; batch requests do not hold the FIFO
+    // (service_turn.py), so load/unload safety comes from the engine's all-slots-drained check instead.
+    const std::string batch_words = o.batch > 0 ? " batch_slots=" + std::to_string(o.batch) + " slot_cache=" +
                                                 std::to_string(o.prompt_cache > 0 ? 1 : 0) + " slot0_solo=1 solo_any_slot=1" +
                                                 (continuous ? " continuous=1" : "") + (slot_logit_bias() ? " slot_bias=1" : "")
-                                          : std::string();
+                                        : std::string();
+    const std::string slots = (!o.lora_root.empty() ? " lora=1" : std::string()) + batch_words;
     const std::string resident = o.resident_budget_given
         ? " resident_budget_requested_bytes=" + std::to_string(o.resident_budget) : std::string();
     std::printf("INFO logit_bias=%lld context=%lld spec=%d mtp_max=%d lookup=%d%s%s engine=" BASALT_VERSION "\n",

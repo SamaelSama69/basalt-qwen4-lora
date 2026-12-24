@@ -54,8 +54,16 @@ int model(Context& context) {
     std::optional<lora::Bank> lora_bank;
     if (o.serve && !o.lora_root.empty()) {
         if (shape_of(g) != kA3bShape || g.n_layers != 40 || g.n_expert != 256 ||
-            o.gpus.mode != basalt::program::GpuMode::One || o.batch > 1) {
-            return fatal_start_error("runtime LoRA requires Qwen4-35B-A3B on one GPU with --max-running 1");
+            o.gpus.mode != basalt::program::GpuMode::One) {
+            return fatal_start_error("runtime LoRA requires Qwen4-35B-A3B on one GPU");
+        }
+        // Single-active-generation batch mode (Phase 5): every slot shares the one selected adapter generation;
+        // mixed or keyless windows are refused at bind/admission.  Speculative decoding is OFF in LoRA batch mode
+        // (policy 2): the draft paths are solo-shaped (begin_lora_request resets, per-session rings), and the
+        // throughput comes from batching instead.  Solo LoRA keeps its spec configuration as today.
+        if (o.batch > 1 && o.spec > 0) {
+            basalt::log::warn("basalt serve", "runtime LoRA in batch mode: speculative decoding is off (--spec 0)");
+            o.spec = 0;
         }
         lora_bank.emplace();
         if (!lora_bank->init(g, err, !o.no_pool, o.lora_vram_mib)) return fatal_start_error("runtime LoRA: " + err);

@@ -138,6 +138,10 @@ public:
     uint64_t request_lora_generation = 0, live_lora_generation = 0;
     void select_cache_generation(uint64_t generation) { request_lora_generation = generation; }
     void forget_cache_generation(uint64_t generation);
+    /// Phase 5 single-active-generation batch LoRA: drop every batch slot's conversation produced under
+    /// `generation` (a retired generation's state must not be resumed or left where a later cold read could
+    /// mistake it for live): the full BSlot reset except the suffix drafter, plus the session's KV cells.
+    void flush_lora_slots(uint64_t generation);
     int run_requests();
     int shutdown();
     int init_protocol();
@@ -531,6 +535,10 @@ public:
         Clock::time_point idle_wall{}; ///< the wall clock when it last became idle (idle_expired)
         bool cvec = true;              ///< the control vector setting `ids` were read with
         std::vector<ImgKey> imgs;      ///< the pictures in `ids`: a later request reuses them only with the same ones
+        // Phase 5 single-active-generation batch LoRA: the adapter generation `ids`/`checks`/the sessions' state
+        // (or a preempted slot's swap/swap_state RAM copy) were produced under.  Restore offers a slot's
+        // conversation only to a request of the same generation; a mismatch drops it cold.  0 = base model.
+        uint64_t generation = 0;
         // the checkpoint its prompt read took at the last turn boundary (the history before the new turn's header): a
         // client's next turn renders the history again without this reply's thinking, so it matches the slot's
         // tokens only up to there - the slot's K/V up to it plus this state continue from it

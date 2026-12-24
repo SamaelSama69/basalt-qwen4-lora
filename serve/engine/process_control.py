@@ -263,8 +263,8 @@ class EngineControl:
     def lora_command(self, generation: int, name: str | None = None, timeout: float = 120.0) -> None:
         """Register or unload an adapter between requests. A missing or malformed ACK makes state uncertain:
         retire the process rather than reuse the stream or report an unconfirmed mutation."""
-        if self.batch or self.info.get("lora") != 1 or not self.lora_root:
-            raise ValueError("this engine does not support runtime LoRA in solo mode")
+        if self.info.get("lora") != 1 or not self.lora_root:
+            raise ValueError("this engine does not support runtime LoRA")
         if not self.alive():
             raise EngineDied("the engine is not running")
         if type(generation) is not int or not 0 < generation < (1 << 64):

@@ -7,6 +7,7 @@ import time
 from serve.api.logprobs import parse_line as logprob_line, token as logprob_token
 from serve.engine.errors import EngineDied
 from serve.engine.process_control import DeadlinePassed, ProgressDeadline, ProgressPump, _NO_LINE
+from serve.lora import engine_key as lora_key
 from serve.prompt import PromptText, room_error
 
 
@@ -46,6 +47,10 @@ class EngineBatch:
         keys = self.sampling_keys(sampling or {})
         if isinstance(ids, PromptText) and ids.clip:
             keys += " clip=1"
+        # Phase 5 single-active-generation batch LoRA: " lora=<gen>" on the text heads (engine_key re-checks
+        # the pin and the engine generation on every pass).  Image heads carry no key: _generate_once refuses
+        # a binding together with embeddings before this runs ("LoRA requests support text only").
+        adapter = lora_key(self, sampling)
         out: list[int] = []
         pending: list[int] = []
         cap_limit = left = int(max_new)
@@ -155,9 +160,9 @@ class EngineBatch:
                 if alone and left > 1:
                     if solo_slot is not None:
                         head = f"SGENI {solo_slot} {left}{gen_keys()} {embeddings}" if embeddings else \
-                            f"SGEN {solo_slot} {left}{gen_keys()}"
+                            f"SGEN {solo_slot} {left}{gen_keys()}{adapter}"
                     else:
-                        head = f"GENI {left}{gen_keys()} {embeddings}" if embeddings else f"GEN {left}{gen_keys()}"
+                        head = f"GENI {left}{gen_keys()} {embeddings}" if embeddings else f"GEN {left}{gen_keys()}{adapter}"
                     self._start_read()
                     resume_synced = False
                     self._send(f"{head} {ref()}")
@@ -326,7 +331,7 @@ class EngineBatch:
                                         and self.prompt_lock.locked() and sum(self.slot_busy) == 1)
                             more = " more=1" if self.waiting or incoming else ""
                         head = (f"BGENI {slot} {left}{gen_keys()}{more} {embeddings}" if embeddings
-                                else f"BGEN {slot} {left}{gen_keys()}{more}")
+                                else f"BGEN {slot} {left}{gen_keys()}{adapter}{more}")
                         self._start_read()
                         resume_synced = False
                         admit0 = len(out)

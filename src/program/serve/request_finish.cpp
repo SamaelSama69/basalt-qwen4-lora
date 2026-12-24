@@ -195,6 +195,7 @@ Flow Request::complete() {
             sl.ids = runtime_.live;
             sl.cvec = runtime_.cvec_cached;
             sl.imgs = runtime_.live_imgs;
+            sl.generation = runtime_.request_lora_generation;   // Phase 5: the conversation's adapter generation
             sl.lp_top = req_logprobs;
                             sl.guard = std::move(gguard);   // the request's grammar, already past the tokens the request decoded here
                             sl.grammar_resamples = grammar_resamples;
@@ -230,6 +231,7 @@ Flow Request::complete() {
             sb.cvec = runtime_.cvec_cached;
             sb.imgs = runtime_.live_imgs;
             sb.cached = runtime_.live_ok && runtime_.o.prompt_cache > 0;
+            sb.generation = runtime_.request_lora_generation;   // Phase 5: the conversation's adapter generation
             sb.idle_busy = runtime_.busy_now();
             sb.idle_wall = Clock::now();
             if (sb.cached) sb.checks = std::move(runtime_.checks);

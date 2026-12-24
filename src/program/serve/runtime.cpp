@@ -301,6 +301,21 @@ void Runtime::start_guard() {
     }
 }
 
+void Runtime::flush_lora_slots(uint64_t generation) {
+    for (int b = 0; b < (int) bs.size(); ++b) {
+        BSlot& sl = bs[(size_t) b];
+        if (sl.generation != generation) continue;
+        slot_session(b).kv_trim(0);
+        // The full reset matches the admission/finish idiom (`sl = BSlot{}`); the suffix drafter survives it
+        // there (prompt statistics, adapter-independent), and so it does here.  Everything conversation-shaped
+        // goes: ids/checks, partial reads, pending prompt reads, draft leftovers, grammar state, and a
+        // preempted slot's RAM copy (swap/swap_state).
+        auto sfx = std::move(sl.sfx);
+        sl = BSlot{};
+        sl.sfx = std::move(sfx);
+    }
+}
+
 void Runtime::forget_cache_generation(uint64_t generation) {
     // Successful unload, on the solo command stream. The device may already be detached to
     // base even if a different adapter's conversation still owns the live cells.
@@ -314,6 +329,10 @@ void Runtime::forget_cache_generation(uint64_t generation) {
         if (conversations) conversations->limit_reuse(0);
         live_lora_generation = 0;
     }
+    // Phase 5: the retired generation's conversations die with it.  Batch slots may hold them (tagged),
+    // including preempted RAM state and partial reads; a checkpoint save in flight must be complete first.
+    ckd_finish();
+    flush_lora_slots(generation);
     const size_t erased = conversations ? conversations->erase_generation(generation) : 0;
     if (live_owner || erased) report_conversations();
 }

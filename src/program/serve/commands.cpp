@@ -283,8 +283,17 @@ Flow Runtime::dispatch() {
     }
     if (line == "LORA" || line.rfind("LORA ", 0) == 0) {
         const BusyScope busy_scope("LoRA");
-        const auto reply = asleep || batch_on() ? "LORA ERR engine is asleep or busy"
-            : runtime_lora::change(line, o.lora_root, last_lora_generation, slot_session(0), *this);
+        std::string reply;
+        if (asleep || batch_on()) {
+            reply = "LORA ERR engine is asleep or busy";
+        } else {
+            // A generation switch must not race async work that touches slot state: finish any checkpoint
+            // save in flight and close idle park-prefault jobs (the between-requests pattern).  The split
+            // pipeline cannot be reached: the LoRA bank requires one GPU (GpuMode::One).
+            ckd_finish();
+            finish_park_prefault(true);
+            reply = runtime_lora::change(line, o.lora_root, last_lora_generation, slot_session(0), *this);
+        }
         std::printf("%s\n", reply.c_str());
         std::fflush(stdout);
         return Flow::next;
@@ -364,12 +373,9 @@ Flow Runtime::dispatch() {
     park_prefault_idle_ = false;
     admit_slot = -1;
     solo_slot = -1;
-    if (!o.lora_root.empty() && (line.rfind("SGEN", 0) == 0 || line.rfind("BGEN", 0) == 0)) {
-        drop_gent_ref(*this, line.c_str());
-        std::printf("ERR runtime LoRA needs solo requests\n");
-        std::fflush(stdout);
-        return Flow::next;
-    }
+    // Single-active-generation batch LoRA (Phase 5): SGEN/BGEN are accepted with --lora-root.  All slots
+    // share the one selected generation; per-request binds validate at parse time (request_parse.cpp), and
+    // LORA LOAD/UNLOAD stay refused while any slot decodes (the command path above).
     if (line.rfind("SGEN ", 0) == 0 || line.rfind("SGENI ", 0) == 0) {   // SGEN <slot> <max_new> ...: a GEN in that slot
         const bool simg = line.rfind("SGENI ", 0) == 0;
         char* e1 = nullptr;

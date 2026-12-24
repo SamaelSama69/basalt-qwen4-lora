@@ -12,7 +12,10 @@
 
 namespace basalt::models::qwen4exp::serve {
 
-bool Session::supports_lora() const { return b_ == 0 && e_.lora_bank != nullptr; }
+// Single-active-generation batch mode (Phase 5): the bank is engine-global (e_.lora_bank), so every session
+// carries the load/unload/select calls; the selection is engine-wide, not per-session.
+bool Session::supports_lora() const { return e_.lora_bank != nullptr; }
+uint64_t Session::lora_generation() const { return e_.lora_bank ? e_.lora_bank->selected() : 0; }
 
 bool Session::load_lora(uint64_t generation, const std::string& path, std::string& err) {
     if (!supports_lora()) {

@@ -2,7 +2,7 @@
 
 > **What this is:** a merge of the [ReGo2552/basalt-qwen4-lora](https://github.com/ReGo2552/basalt-qwen4-lora) runtime-PEFT-LoRA fork of [Basalt](https://github.com/jesdga95/basalt) with the **latest upstream Basalt** (post-v0.11.0), tuned for one specific production setup: a single-user [OpenCode](https://opencode.ai) coding agent on a local RTX PRO 6000 Blackwell, serving a Qwen4-35B-A3B NVFP4 pack with the Hugging Face **OpenCode harness LoRA adapter** hot-swappable at runtime.
 >
-> **Status:** 🚧 Phase 4 validation gate — **build + host-side suites + server-side gate all green** (canaries, perf spec-0/spec-8, reload cycle, QA-HTTP direct+dflash2+mtp, prefix reuse at parity; two findings documented: turn-1 cold-vs-warm byte-identity pre-fails on the fork control too, cross-build greedy drift = expected upstream numerics). Full 414-test ctest suite running. See [Status board](#status-board) and [Test log](#test-log-living). This README is kept current with measured facts as work proceeds.
+> **Status:** 🚧 Phase 4 gate **PASSED + folded to `main`**; Phase 3b (Batch-LoRA, `feat/batch-lora`) **started** — audit phase in progress. See [Status board](#status-board) and [Test log](#test-log-living). This README is kept current with measured facts as work proceeds.
 
 | | |
 |---|---|
@@ -11,7 +11,7 @@
 | **Model** | Qwen4-35B-A3B, NVFP4 `.basalt` pack (format v2, ~33 GiB) |
 | **Adapter** | [`harness-hub/Qwen4-35B-A3B-opencode-adapted`](https://huggingface.co/harness-hub/Qwen4-35B-A3B-opencode-adapted) (Apache-2.0) |
 | **Target GPU** | NVIDIA RTX PRO 6000 Blackwell Workstation (sm_120, 97,887 MiB) |
-| **Last updated** | 2026-12-24 (Phase 4: host + server-side gates GREEN — perf spec-0 +16% vs fork baseline, LoRA overhead ≈0, reload cycle + QA-HTTP + prefix-reuse parity confirmed; full ctest suite running) |
+| **Last updated** | 2026-12-24 (Phase 4 PASSED + folded to `main`; Phase 3b Batch-LoRA started on `feat/batch-lora` — audit in progress) |
 
 ---
 
@@ -82,6 +82,7 @@ HF-reported gains (evaluated under OpenCode 2.2.7, temp 1.0, 256K context, web t
 | **Overlap (conflict surface)** | **88 files** vs HEAD (73 vs v0.10.0) — core `qwen4exp` decode/prefill/verify/kernels/load + serve handlers |
 | Strategy | single `git merge --no-ff --no-commit 779aa53b6` into the fork on `merge/upstream-head`; resolve the overlaps once (preferred over rebasing 22 wide commits) |
 | **Merge result** | ✅ **commit `eba30336a`** (2026-12-24): 32 conflicts resolved — upstream = new base structure, fork LoRA hooks re-applied as additive instrumentation; README keep-ours; ci.yml union; rollback tag `pre-merge-baseline` at `ce3a5acd3` |
+| **Fold** | ✅ **`main` = `32cddb88b`** (fast-forward, user sign-off 2026-12-24 after the Phase 4 gate); `feat/batch-lora` branch created for the Batch-LoRA phase |
 | **Post-merge audit** | ✅ generation-keyed call sites (`best`/`covers_park`/`drop_superseded`/`erase_generation`) verified on the merged tree; one leak found + fixed (`session_request_read.cpp held_tokens()` — `best()` now keyed by request generation, disk tier gated like restore()) |
 | **Fixes during validation** | `63171b53f` — orphaned `find_park` lambda restored (fork post-disk-shed recheck lived outside the conflict region); `b2c4c06d5` — `yh_native_round` flag distinguishing the GDN norm's two FP16-row consumers (upstream `c2c298663` native-GGUF BF16 rounding vs the fork LoRA path's bitwise-I8 invariant; detail in Test log) |
 | Validation | 🚧 Phase 4 gate — **host + server-side GREEN**: ctest LoRA 13/13, regression 11/11, pytest 57+21+46, QA-doc host checks, canaries, perf (spec-0 LoRA overhead ≈0, merged +16% vs fork baseline; spec-8 parity vs 257.3 within noise), reload cycle (gen purge/no-resurrection), QA-HTTP direct+dflash2+mtp, prefix reuse 99.3% both builds; full 414-test suite running; `greedy_identity --slots` deferred to Phase 5 (no qwen4 fixtures; adapter extension needs batch LoRA) |
@@ -93,9 +94,9 @@ HF-reported gains (evaluated under OpenCode 2.2.7, temp 1.0, 256K context, web t
 - [x] **Phase 2a — baseline build:** 500/500 targets; `bin/basalt` (226 MB) + `basalt-vision`/`bench`/`device`; `.venv` via uv (9 packages)
 - [x] **Phase 2b — baseline validation:** pack load ✅ → adapter register ✅ → per-request `"lora"` inference ✅ → reasoning ✅ → tool calls ✅ → speed measured (Test log)
 - [x] **Phase 3 — merge** `upstream/main` (re-pinned `779aa53b6`) into fork: commit `eba30336a` on `merge/upstream-head`; 32/32 conflicts resolved per reviewed plan (spec-reviewer rounds 1–2); generation-keyed call-site audit done (1 leak fixed)
-- [ ] **Phase 3b — Batch-LoRA enablement (NEW, user requirement "max running 64 + fix this lora limitation"):** audit fork's LoRA hooks for batch-row coverage → single-active-generation batch design (all requests share `qwen4-opencode`; mixed adapters refuse/serialize) → relax Python/C++ solo gates → drafter interaction → parity + new batch-correctness tests. Fallbacks: solo-LoRA + batch-non-LoRA hybrid, or solo-only documented. *(Runs after the Phase 4 gate — sequencing is blocking.)*
-- [ ] **Phase 4 — rebuild merged engine** + re-validate (pack, adapter, inference, perf vs v0.10.0 reference above; spec-0 vs 139.8, spec-8 vs 257.3 attribution baselines) — 🚧 build + host + server-side gates GREEN (Test log 2026-12-24); full ctest suite result pending; then fold decision
-- [ ] **Phase 5 — use-case wiring:** port 8990 alongside official Basalt 8989, OpenCode provider config, launch script
+- [ ] **Phase 3b — Batch-LoRA enablement (user requirement "max running 64 + fix this lora limitation"):** 🚧 **STARTED 2026-12-24** — `feat/batch-lora` branch created from folded `main`; audit phase in progress (delta-application map done; batch-structure + gate-inventory reconnaissance running). Design: single-active-generation batch mode (all requests share `qwen4-opencode`; mixed adapters refuse/serialize) → relax Python/C++ solo gates → drafter interaction (spec OFF v1) → parity + new batch-correctness tests. Fallbacks: solo-LoRA + batch-non-LoRA hybrid, or solo-only documented.
+- [x] **Phase 4 — rebuild merged engine** + re-validate — **DONE 2026-12-24**: gate PASSED (host + server-side suites; perf spec-0 overhead ≈0, merged +16% vs fork baseline; spec-8 parity vs 257.3 within noise; reload cycle + QA-HTTP + prefix-reuse parity confirmed; two findings documented with fork-control evidence). Full 414-test ctest sweep confirmation running. **Folded to `main` with user sign-off.**
+- [ ] **Phase 5 — use-case wiring:** port 8990 alongside official Basalt 8989, OpenCode provider config, launch script (after the batch phase — `--max-running 64` changes the KV memory plan)
 - [ ] **Phase 6 — docs & review:** README kept current, architecture review, final summary
 
 ## Building from source

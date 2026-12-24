@@ -5,7 +5,7 @@ import json
 import re
 
 from serve.tool_calls import (CALL_END, CALL_START, FUNC_START, PARAM_END, THINK_END, THINK_QUOTE_WINDOW, Event,
-                              ToolCall, _APOSTROPHE, _DQUOTE, _QUOTE_OPENERS, _decode_param, _param_end_info,
+                              ToolCall, _APOSTROPHE, _DQUOTE, _QUOTE_OPENERS, _decode_param, _may_reopen, _param_end_info,
                               _tail, _text_kinds, _tool_properties, call_end, hold_back, parse_tool_call)
 
 
@@ -135,23 +135,48 @@ class JsonPrefix:
                 i += 1
 
 
+_BACKTICK_RUN = re.compile(r"`+")
+
+
 class CodeTracker:
     """What the answer text that has gone out leaves open: a code fence, the current line, the backtick runs of the
     current paragraph, whether the current line is inside an indented code block, and the double quotes of the finished
     lines. A tag opening inside code is a quoted example, text."""
 
-    fence, line, par_runs, par_open = "", "", 0, False
+    fence, par_runs, par_open = "", 0, False
+    _line_parts: list[str] | None = None
     _prev_blank, _indented = False, False
     fence_inherited = False       # the fence is the thinking's, still open where the answer began
     block_cont = False            # the answer wrote a line of that block (an indented one) since the thinking ended
     dquotes = 0                   # unescaped double quotes on the lines the text has finished
+
+    @property
+    def line(self) -> str:
+        parts = self._line_parts
+        if not parts:
+            return ""
+        if len(parts) > 1:
+            joined = "".join(parts)
+            parts[:] = [joined]
+            return joined
+        return parts[0]
+
+    @line.setter
+    def line(self, value: str) -> None:
+        if self._line_parts is None:
+            self._line_parts = [value] if value else []
+        elif value:
+            self._line_parts[:] = [value]
+        else:
+            self._line_parts.clear()
 
     def _reset_track(self, keep_fence: bool = False) -> None:
         """Forget the current line and the open spans; `keep_fence`: the fence the text is inside still holds, so the
         answer's fence lines pair up as the model wrote them. Such a fence is the thinking's and never hides a call."""
         self.fence = self.fence if keep_fence else ""
         self.fence_inherited = bool(self.fence)
-        self.line, self.par_runs, self.par_open = "", 0, False
+        self._line_parts = []
+        self.par_runs, self.par_open = 0, False
         self._prev_blank, self._indented = False, False
         self.block_cont = False
         self.dquotes = 0
@@ -168,73 +193,85 @@ class CodeTracker:
         """Follow the answer text that has gone out: the open code fence (``` or ~~~), the current line, the runs of
         backticks the current paragraph holds, whether the run that opened the last one ended its line, and the
         unescaped double quotes of the finished lines. Returns the text."""
+        if "\n" not in text:
+            if text:
+                buf_parts = self._line_parts
+                if buf_parts is None:
+                    self._line_parts = [text]
+                else:
+                    buf_parts.append(text)
+            return text
         parts = text.split("\n")
-        for k, part in enumerate(parts):
-            if k < len(parts) - 1:
-                line, self.line = self.line + part, ""
-                self.dquotes += len(_DQUOTE.findall(line))
-                s = line.lstrip()
-                was_fenced = bool(self.fence)
-                if self.fence:
-                    # CommonMark: a fence closes only against a line of at least as many of the same character as
-                    # opened it, with no trailing non-whitespace text (so ``` inside ```` or ```python cannot close it).
-                    run = len(s) - len(s.lstrip(self.fence[0]))
-                    closes = run >= len(self.fence) and not s[run:].strip()
-                    if closes and (not self.fence_inherited or self.block_cont):
-                        # the thinking's block, picked up by the answer and closed where it wrote it. A bare marker
-                        # after a line of the answer's own prose opens a block of its own instead.
-                        self.fence, self.fence_inherited = "", False
-                    elif s[:3] in ("```", "~~~"):
-                        # the answer opens a block of its own -- another character, or a marker behind which the
-                        # thinking's abandoned fence was: this one is the model's, so a call inside is an example
-                        opener = len(s) - len(s.lstrip(s[0]))
-                        if (s[0] * 3) not in s[opener:]:
-                            self.fence, self.fence_inherited = s[0] * opener, False
-                elif s[:3] in ("```", "~~~"):
-                    run = len(s) - len(s.lstrip(s[0]))
-                    if (s[0] * 3) not in s[run:]:
-                        self.fence, self.fence_inherited = s[0] * run, False
-                elif not s:
-                    self.par_runs, self.par_open = 0, False   # a paragraph ends here
-                else:
-                    # The runs of backticks pair up across the paragraph, and a span stays open only while the run that
-                    # opened it ENDED its line ("wrapped `example"). A run with text after it is a stray character:
-                    # counting every backtick of the paragraph read each later line as inline code and hid a real call.
-                    runs = self._backtick_runs(line)
-                    self.par_runs += runs
-                    if runs:                                  # a line without backticks does not move the last run
-                        self.par_open = line.endswith("`")
-                if self.fence_inherited and s:
-                    # a line of the block the answer picked up, or a line of the answer's own prose: only the first
-                    # lets a bare marker behind it close the thinking's block
-                    self.block_cont = line[:1].isspace()
-                # An indented (four spaces or a tab) code block starts after a blank line and runs until a line that is
-                # not indented; a call written in one is an example, not a call.
-                if was_fenced or self.fence:
-                    self._prev_blank = self._indented = False
-                elif not s:
-                    self._prev_blank = True
-                elif line.startswith(("    ", "\t")):
-                    self._indented = self._prev_blank or self._indented
-                    self._prev_blank = False
-                else:
-                    self._prev_blank = self._indented = False
+        last = len(parts) - 1
+        buf_parts = self._line_parts
+        if buf_parts is None:
+            buf_parts = self._line_parts = []
+        for k in range(last):
+            part = parts[k]
+            if buf_parts:
+                if part:
+                    buf_parts.append(part)
+                line = buf_parts[0] if len(buf_parts) == 1 else "".join(buf_parts)
+                buf_parts.clear()
             else:
-                self.line += part
+                line = part
+            if '"' in line:
+                self.dquotes += len(_DQUOTE.findall(line))
+            s = line.lstrip()
+            was_fenced = bool(self.fence)
+            if self.fence:
+                # CommonMark: a fence closes only against a line of at least as many of the same character as
+                # opened it, with no trailing non-whitespace text (so ``` inside ```` or ```python cannot close it).
+                run = len(s) - len(s.lstrip(self.fence[0]))
+                closes = run >= len(self.fence) and not s[run:].strip()
+                if closes and (not self.fence_inherited or self.block_cont):
+                    # the thinking's block, picked up by the answer and closed where it wrote it. A bare marker
+                    # after a line of the answer's own prose opens a block of its own instead.
+                    self.fence, self.fence_inherited = "", False
+                elif s[:3] in ("```", "~~~"):
+                    # the answer opens a block of its own -- another character, or a marker behind which the
+                    # thinking's abandoned fence was: this one is the model's, so a call inside is an example
+                    opener = len(s) - len(s.lstrip(s[0]))
+                    if (s[0] * 3) not in s[opener:]:
+                        self.fence, self.fence_inherited = s[0] * opener, False
+            elif s[:3] in ("```", "~~~"):
+                run = len(s) - len(s.lstrip(s[0]))
+                if (s[0] * 3) not in s[run:]:
+                    self.fence, self.fence_inherited = s[0] * run, False
+            elif not s:
+                self.par_runs, self.par_open = 0, False   # a paragraph ends here
+            elif "`" in line:
+                # The runs of backticks pair up across the paragraph, and a span stays open only while the run that
+                # opened it ENDED its line ("wrapped `example"). A run with text after it is a stray character:
+                # counting every backtick of the paragraph read each later line as inline code and hid a real call.
+                runs = self._backtick_runs(line)
+                self.par_runs += runs
+                if runs:                                  # a line without backticks does not move the last run
+                    self.par_open = line.endswith("`")
+            if self.fence_inherited and s:
+                # a line of the block the answer picked up, or a line of the answer's own prose: only the first
+                # lets a bare marker behind it close the thinking's block
+                self.block_cont = line[:1].isspace()
+            # An indented (four spaces or a tab) code block starts after a blank line and runs until a line that is
+            # not indented; a call written in one is an example, not a call.
+            if was_fenced or self.fence:
+                self._prev_blank = self._indented = False
+            elif not s:
+                self._prev_blank = True
+            elif line.startswith(("    ", "\t")):
+                self._indented = self._prev_blank or self._indented
+                self._prev_blank = False
+            else:
+                self._prev_blank = self._indented = False
+        tail = parts[last]
+        if tail:
+            buf_parts.append(tail)
         return text
 
     @staticmethod
     def _backtick_runs(line: str) -> int:
         """How many runs of backticks the line holds: "a `b` c" has two, "``x``" has two, "``x" has one."""
-        runs, in_run = 0, False
-        for ch in line:
-            if ch == "`":
-                if not in_run:
-                    runs += 1
-                    in_run = True
-            else:
-                in_run = False
-        return runs
+        return len(_BACKTICK_RUN.findall(line)) if "`" in line else 0
 
     def _in_indented_block(self) -> bool:
         """The current line is part of an indented code block: four spaces or a tab, after a blank line or another such line."""
@@ -291,6 +328,7 @@ class OutputParser(CodeTracker):
         self.think_open = False      # a call ended the thinking before its `</think>`
         self.rtail = ""              # the last reasoning characters sent (the mention check's context)
         self.schemas = {t.get("name"): t for t in tools or []}
+        self.openers = (self.call_open,) if self.schemas else ()    # no tools offered: a call is text as written
         # stream_tools: also report a call while it is written ("tool_start", "tool_args" pieces) before "tool_call"
         self.stream_tools = stream_tools
         self._reset_track()          # code fence, current line, backtick runs, indented-block state, double quotes
@@ -485,7 +523,7 @@ class OutputParser(CodeTracker):
                 buf = self.buf
                 rest = buf[self.sp:]
                 prop = self.sdeclared.get(self.spname)
-                keep_reopen = prop is None or _text_kinds(prop)[0]
+                keep_reopen = _may_reopen(prop, rest)
                 end, wait_tags = (_param_end_info(rest, final=final, name=self.spname if keep_reopen else None,
                                                   close=self.call_close, opener=self.call_open)
                                   if PARAM_END in rest else (-1, False))
@@ -647,7 +685,7 @@ class OutputParser(CodeTracker):
                         return out
                     self.buf, self.lead = stripped, False
                 i = self.buf.find(self.think_close)
-                c = self.buf.find(self.call_open)
+                c = self.buf.find(self.call_open) if self.openers else -1
                 if 0 <= c and (i < 0 or c < i):
                     # A call the model wrote inside its thinking ends the thinking, as Qwen's own parsers take one:
                     # at the start of a line, outside code, with the `\n<function=` behind it. A tag the thinking
@@ -670,7 +708,7 @@ class OutputParser(CodeTracker):
                     self._open_call(c)
                     continue
                 if i < 0:
-                    keep = self._hold(self.buf, (self.think_close, self.call_open))
+                    keep = self._hold(self.buf, (self.think_close, *self.openers))
                     if len(self.buf) > keep:
                         out.append(self._reasoning(self.buf[:len(self.buf) - keep]))
                         self.buf = self.buf[len(self.buf) - keep:]
@@ -701,10 +739,10 @@ class OutputParser(CodeTracker):
                         self.buf = ""
                         return out
                     self.buf, self.lead = stripped, False
-                i = self.buf.find(self.call_open)
+                i = self.buf.find(self.call_open) if self.openers else -1
                 if i < 0:
                     # hold a partial tag and the newlines before it: a following tool call drops them
-                    j = len(self.buf) - self._hold(self.buf, (self.call_open,))
+                    j = len(self.buf) - self._hold(self.buf, self.openers)
                     while self.trim_newlines and j > 0 and self.buf[j - 1] == "\n":
                         j -= 1
                     if j > 0:
@@ -771,9 +809,10 @@ class OutputParser(CodeTracker):
                 self._reset_scan()
                 self.state, self.lead = "content", True
 
-    def finish(self) -> list[Event]:
+    def finish(self, capped: bool = False) -> list[Event]:
         """End of generation: flush what is held (an unterminated call becomes content; an announced one is left
-        unfinished with no "tool_call")."""
+        unfinished with no "tool_call").  `capped`: the token cap ended the output, so an unterminated call is cut,
+        not text, and is dropped as the other dialects' parsers drop one."""
         out = self.feed("", final=True)
         if self.state == "call" and self.stream_tools and self.scall is not None:
             if self.ss == "done":               # only </tool_call> is missing
@@ -784,6 +823,10 @@ class OutputParser(CodeTracker):
                     call = self.scall
                 out.append(Event("tool_call", call=call))
             self.buf = ""
+            self._reset_scan()
+            return out
+        if self.state == "call" and capped:
+            self.buf, self.state = "", "content"
             self._reset_scan()
             return out
         thinks = self.state == "reasoning" or (self.state == "content" and self.think_open)

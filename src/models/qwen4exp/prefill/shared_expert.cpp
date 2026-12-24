@@ -16,14 +16,33 @@ bool Prefill::Run::Chunk::shared_expert(const core::LayerView& v, const core::We
         return false;
     using models::qwen4exp::lora::Target;
     const bool adapt = g.lora && g.lora->may_add(v.layer(), Target::SharedDown, m.cs);
-    // Materialize the down input once for LoRA and the base (which may quantize it). Without either
-    // consumer of FP16 rows, keep the direct SwiGLU-to-int8 path.
-    const bool keep_rows = g.native_dense || adapt;
-    if (keep_rows) swiglu_pair_f16(m.sgate, m.sup, m.sgate, T, SFF, m.cs);
-    else swiglu_pair_i8(m.sgate, m.sup, m.gemm.i8_plane(), T, m.cs);
-    if (!dense_proj(m.gemm, g.native_dense, v, keep_rows ? m.sgate : nullptr, T,
-                    {{"ffn_down_shexp.weight", wsd, m.shared}}, err, i8::Epilogue::StoreBF16))
-        return false;
+    if (!g.native_dense) {
+        if (adapt) {
+            // Routed LoRA (shared down): materialize the SwiGLU's FP16 rows so the product quantizes them and
+            // the delta is added from the same rows; the fused i8 path cannot inject it. Routed LoRA runs
+            // single-GPU, so this branch carries no TP amax exchange.
+            swiglu_pair_f16(m.sgate, m.sup, m.sgate, T, SFF, m.cs);
+            if (!dense_proj(m.gemm, false, v, m.sgate, T, {{"ffn_down_shexp.weight", wsd, m.shared}}, err, i8::Epilogue::StoreBF16))
+                return false;
+        } else if (m.tp_sync != nullptr) {
+            // the SwiGLU straight into the down product's int8 activations; under TP scaled by the full row's amax (both
+            // ranks' halves of the hidden width), the down product's FP32 partial left for the combine
+            swiglu_pair_i8_tp(m.sgate, m.sup, m.gemm.i8_plane(), T, m.cs, SFF, m.tp_amax, m.tp_sync->rank, tp_amax_exchange,
+                              (void*) m.tp_sync);
+            if (!dense_proj(m.gemm, false, v, nullptr, T, {{"ffn_down_shexp.weight", wsd, m.tp_bo32}}, err, i8::Epilogue::Store))
+                return false;
+        } else {
+            swiglu_pair_i8(m.sgate, m.sup, m.gemm.i8_plane(), T, m.cs, SFF);
+            if (!dense_proj(m.gemm, false, v, nullptr, T, {{"ffn_down_shexp.weight", wsd, m.shared}}, err, i8::Epilogue::StoreBF16))
+                return false;
+        }
+    } else {   // native GGUF blocks: the SwiGLU's FP16 rows (over the gate's) against the dequantized down
+        swiglu_pair_f16(m.sgate, m.sup, m.sgate, T, SFF, m.cs);
+        if (!dense_proj(m.gemm, true, v, m.sgate, T,
+                        {{"ffn_down_shexp.weight", wsd, m.tp_sync != nullptr ? (void*) m.tp_bo32 : (void*) m.shared}}, err,
+                        m.tp_sync != nullptr ? i8::Epilogue::Store : i8::Epilogue::StoreBF16))
+            return false;
+    }
     // Both terms are still ungated. The combine applies sigmoid(m.sg) once, including gate_with_router.
     if (adapt && !g.lora->add(v.layer(), Target::SharedDown, m.sgate, m.shared, T, m.cs, err)) return false;
     if (gate_done) return true;   // the router's launch computed the scalar gate

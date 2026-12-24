@@ -23,6 +23,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace basalt::core {
@@ -37,6 +38,7 @@ struct SessionState {
 
     QsaState* qsa_states = nullptr;      ///< one per QSA layer
     void* qsa_state_arena = nullptr;
+    basalt::kernels::KvDiskBacking* kv_disk = nullptr;   ///< shared disk backing for all QSA layers (--kv-disk)
     /// Elastic arenas of state that grows with the sequence but is not a QSA layer of this session (the MTP draft
     /// layer's K/V): `session_kv_*` below map and give back theirs with the layers'.  Not owned.
     std::vector<KvArena*> kv_extra;
@@ -106,6 +108,10 @@ uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void
 /// pools, the PLE history), carved over `base` (`slot_state_bytes` long, device memory).  The scratch a window runs on is
 /// the verifier's, and the rope table is `rope_from`'s (the stage's own session).  A layer range as `session_init`.
 uint64_t slot_state_bytes(const ModelGeometry& g, int64_t max_cells, int64_t layer_lo = 0, int64_t layer_hi = -1);
+/// The same with the elastic KV on (`elastic_kv`) or off, whatever is set now.
+uint64_t slot_state_bytes(const ModelGeometry& g, int64_t max_cells, int64_t layer_lo, int64_t layer_hi, bool elastic_kv);
+/// The page-locked host memory a session's or a slot's QSA states of a layer range take (qsa_state_host_bytes each).
+uint64_t session_host_bytes(const ModelGeometry& g, int64_t max_cells, int64_t layer_lo = 0, int64_t layer_hi = -1);
 uint64_t slot_state_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void* base, SessionState& s,
                          const SessionState& rope_from, int64_t layer_lo = 0, int64_t layer_hi = -1);
 /// A slot whose state was given back and backed again (zeroed): its PLE window as a new session's.
@@ -122,12 +128,31 @@ void session_release(SessionState& s);
 int64_t session_kv_cells(const SessionState& s);
 uint64_t session_kv_grow_bytes(const SessionState& s, int64_t cells);
 uint64_t session_kv_bytes_for(const SessionState& s, int64_t cells);
+/// What session_kv_bytes_for(s, cells) is for a session of `max_cells` cells over layers [layer_lo, layer_hi) with a KV
+/// floor held, from the geometry and the format set now alone: its QSA layers' elastic K/V (qsa_kv_floor_bytes) and, for
+/// a slot's session (not `solo`), its own state, a range the slot's first cell maps whole (whole granules of `gran`).
+uint64_t session_kv_floor_bytes(const ModelGeometry& g, int64_t max_cells, int64_t layer_lo, int64_t layer_hi, bool solo, uint64_t gran,
+                                int64_t cells);
 /// The VRAM backing the session's elastic KV now (0 when it is not elastic).
 uint64_t session_kv_mapped_bytes(const SessionState& s);
+/// Unique physical VRAM bytes backed by `s` not yet counted in `seen` (deduplicates shared COW prefix granules).
+uint64_t session_kv_unique_mapped_bytes(const SessionState& s, std::unordered_set<unsigned long long>& seen);
+uint64_t session_kv_shared_bytes(const SessionState& s);
+int64_t session_kv_shared_cells(const SessionState& s);
+bool session_kv_has_read_only(const SessionState& s);
+bool session_kv_needs_privatize(const SessionState& s, int64_t cells);
+/// Shares immutable complete physical prefix granules of `src` strictly below `prefix_cells` read-only into `dst`.
+uint64_t session_kv_share_prefix(SessionState& dst, SessionState& src, int64_t prefix_cells, std::string& err);
+/// Ensures all backed elastic KV granules overlapping `[cells, max_cells)` are privately writable (copy-on-write).
+bool session_kv_privatize_from(SessionState& s, int64_t cells, std::string& err, uint64_t keep_free = 0);
+/// Physical bytes `session_kv_privatize_from(s, cells)` would allocate for still-shared granules.
+uint64_t session_kv_privatize_bytes(const SessionState& s, int64_t cells);
 bool session_kv_map(SessionState& s, int64_t cells, std::string& err);
 bool session_kv_unmap(SessionState& s, int64_t cells, std::string& err);
 /// The bytes `session_kv_unmap(s, cells)` would release, over the same arenas.
 uint64_t session_kv_unmap_bytes(const SessionState& s, int64_t cells);
+/// Physical device bytes `session_kv_unmap(s, cells)` would actually free (excludes COW-shared granules held elsewhere).
+uint64_t session_kv_reclaimable_bytes(const SessionState& s, int64_t cells);
 /// Zeroes every layer's state - the residual to `R_init`, everything else to zero, so a fresh sequence starts
 /// from the reference's own `zeros()`.
 void session_zero(SessionState& s, const ModelGeometry& g, const float* R_init, void* stream);

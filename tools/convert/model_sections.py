@@ -15,6 +15,7 @@ import pathlib
 import re
 import struct
 import sys
+import warnings
 from collections import deque
 from uuid import uuid4
 
@@ -25,7 +26,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 import ggufq  # noqa: E402
-from arch import for_architecture  # noqa: E402
+from arch import REGISTRY, for_architecture  # noqa: E402
 from gguf_reader import GGUFFile  # noqa: E402
 from model_file import ModelWriter  # noqa: E402
 from quant_codecs import (IQ4_NL_TABLE, Q6K_BLOCK, Q6K_BYTES, _FP8_E4M3_TABLE, _IQ4_NL_LANES,  # noqa: F401
@@ -69,6 +70,7 @@ ALIGN = 64                      # between the tensors of `dense`
 EXPERT_RE = re.compile(r"^blk\.\d+\.ffn_(gate|up|down|gate_up)_exps\.(weight|scale|input_scale)$")
 EXPERT_ANY_RE = re.compile(r"^blk\.\d+\.ffn_(gate|up|down|gate_up)_exps\.")
 STANDARD_META_PREFIXES = frozenset({"general", "tokenizer", "split", "quantize", "imatrix"})
+UNSUPPORTED_META_PREFIXES = frozenset({"macaq"})
 KIND = {"BF16": "4", "F16": "5", "F32": "2"}
 QWEN = for_architecture("qwen4exp")
 
@@ -127,15 +129,33 @@ class SourceModel:
         self.sizes = [p.stat().st_size for p in self.paths]
         check_split(self.files)
         arch_name = self.files[0].metadata.get("general.architecture")
-        resolved_arch = for_architecture(arch_name).name
-        allowed_prefixes = STANDARD_META_PREFIXES | {resolved_arch} | ({arch_name} if isinstance(arch_name, str) and arch_name else set())
+        arch = for_architecture(arch_name)
+        allowed_prefixes = STANDARD_META_PREFIXES | {arch.name} | \
+            ({name for name, registered in REGISTRY.items() if registered is arch}) | \
+            ({arch_name} if isinstance(arch_name, str) and arch_name else set())
+        foreign_arch_prefixes = set(REGISTRY) - allowed_prefixes
+        warned_meta_prefixes = set()
         for p, g in zip(self.paths, self.files):
-            unknown_keys = sorted(k for k in g.metadata if k.split(".", 1)[0] not in allowed_prefixes)
+            unknown_keys = []
+            unknown_prefixes = set()
+            for key in g.metadata:
+                prefix = key.split(".", 1)[0]
+                if prefix in allowed_prefixes:
+                    continue
+                if prefix in foreign_arch_prefixes or prefix in UNSUPPORTED_META_PREFIXES:
+                    unknown_keys.append(key)
+                else:
+                    unknown_prefixes.add(prefix)
             if unknown_keys:
+                unknown_keys.sort()
                 shown = ", ".join(unknown_keys[:4]) + (f", and {len(unknown_keys) - 4} more" if len(unknown_keys) > 4 else "")
                 raise ConvertError(f"{p.name}: unsupported GGUF metadata ({shown})")
+            for prefix in sorted(unknown_prefixes - warned_meta_prefixes):
+                warnings.warn(f"{p.name}: unrecognized GGUF metadata prefix {prefix!r} is preserved in gguf_kv "
+                              "but is not interpreted by the converter", UserWarning, stacklevel=2)
+                warned_meta_prefixes.add(prefix)
         self.size_of = size_of or (lambda name, t: t.expected_bytes())
-        self._maps: dict[pathlib.Path, np.ndarray] = {}
+        self._handles: dict[pathlib.Path, object] = {}   # one raw read handle per shard, opened on first read
         self.where: dict[str, tuple] = {}
         self.short: set[str] = set()
         for p, g, size in zip(self.paths, self.files, self.sizes):
@@ -155,12 +175,32 @@ class SourceModel:
         return self.bytes_len(name, self.size_of(name, self.where[name][1]))
 
     def bytes_len(self, name: str, n: int) -> np.ndarray:
-        """The tensor's raw bytes, the first `n` of them (a row type larger than the GGUF's block geometry)."""
+        """The tensor's raw bytes, the first `n` of them (a row type larger than the GGUF's block geometry).
+        Reads the range into a fresh buffer through one cached raw handle per shard: a process-lifetime
+        memmap keeps the pages it faults charged to the process, while a read through a raw handle leaves
+        them in the file cache, which the OS counts as available. Call sites are single-threaded."""
         g, t, p = self.where[name]
-        if p not in self._maps:
-            self._maps[p] = np.memmap(p, dtype=np.uint8, mode="r")
-        a = g.data_start + t.offset
-        return self._maps[p][a:a + n]
+        h = self._handles.get(p)
+        if h is None:
+            h = self._handles[p] = open(p, "rb", buffering=0)
+        buf = bytearray(n)
+        mv = memoryview(buf)
+        h.seek(g.data_start + t.offset)
+        at = 0
+        while at < n:
+            r = h.readinto(mv[at:])
+            if not r:
+                raise ConvertError(f"{p.name}: ends at {at} of {n} bytes for {name}")
+            at += r
+        out = np.frombuffer(buf, dtype=np.uint8)
+        out.setflags(write=False)
+        return out
+
+    def close(self) -> None:
+        """Release the shard handles (idempotent)."""
+        for h in self._handles.values():
+            h.close()
+        self._handles.clear()
 
     def abs_range(self, name: str):
         """(shard path, absolute offset, size) of a tensor's bytes."""
@@ -458,6 +498,12 @@ class Mtp:
         for n in MTP_EXPERTS:
             if n not in self.manifest:
                 raise ConvertError(f"{mf}: tensor {n} is missing")
+        # the draft layer's geometry (experts, ff, hidden) is the source's, read from its gate_up shape
+        self.ne, self.ff, self.h = MTP_NE, MTP_FF, MTP_H
+        gu_shape = self.manifest[MTP_EXPERTS[0]].get("shape") or []
+        if (len(gu_shape) == 3 and gu_shape[0] > 0 and gu_shape[1] > 0 and gu_shape[2] > 0
+                and gu_shape[1] % 2 == 0 and gu_shape[2] % 64 == 0 and (gu_shape[1] // 2) % 64 == 0):
+            self.ne, self.ff, self.h = int(gu_shape[0]), int(gu_shape[1]) // 2, int(gu_shape[2])
         self.dense_lines: list[str] = []
         self.dense_bytes = 0
 
@@ -516,15 +562,15 @@ class Mtp:
 
     @property
     def expert_bytes(self) -> int:
-        return MTP_NE * 3 * (MTP_H * MTP_FF * 18 // 64)
+        return self.ne * 3 * (self.h * self.ff * 18 // 64)
 
     def expert_chunks(self, pool=None, depth: int = 16):
-        """512 blobs, one per expert; each expert is quantized to Q2_0 on its own, so the memory stays small."""
+        """One blob per expert; each expert is quantized to Q2_0 on its own, so the memory stays small."""
         gu_t, dn_t = (self.manifest[n] for n in MTP_EXPERTS)
-        if gu_t["shape"] != [MTP_NE, 2 * MTP_FF, MTP_H] or dn_t["shape"] != [MTP_NE, MTP_H, MTP_FF]:
+        if gu_t["shape"] != [self.ne, 2 * self.ff, self.h] or dn_t["shape"] != [self.ne, self.h, self.ff]:
             raise ConvertError(f"unexpected drafter expert shapes {gu_t['shape']} {dn_t['shape']}")
         gu_path, dn_path = str(self.src / gu_t["file"]), str(self.src / dn_t["file"])
-        jobs = ((gu_path, dn_path, MTP_H, MTP_FF, e) for e in range(MTP_NE))
+        jobs = ((gu_path, dn_path, self.h, self.ff, e) for e in range(self.ne))
         if pool is not None:
             yield from bounded_imap(pool, _mtp_expert_job, jobs, depth)
             return
@@ -621,7 +667,7 @@ class PleFp8:
     are): values are code x scale, re-blocked per 32 values.  A release that consolidates its weight files spreads the
     shards over several of them; they are gathered by their index."""
 
-    def __init__(self, paths, chunk_rows: int = 65536, quant: str = "q8_0", dim: int = PLE_DIM):
+    def __init__(self, paths, chunk_rows: int = 65536, quant: str = "q8_0", *, dim: int):
         if quant not in PLE_ROW_BLOCK_BYTES:
             raise ConvertError(f"{quant}: the PLE is iq4_nl or q8_0")
         if dim % 32:

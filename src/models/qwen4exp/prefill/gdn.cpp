@@ -38,17 +38,44 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
     const int64_t K = HV * g.ssm_state_size;
     using models::qwen4exp::lora::Target;
     const bool adapt = g.lora && g.lora->may_add(v.layer(), Target::GdnOut, m.cs);
-    // Native products already keep the gated norm. On adapted INT8 layers keep its FP16 rows in
-    // the retired qkv scratch and have the product quantize them, rather than fusing away the input.
-    uint16_t* x = g.native_dense ? m.yn : (adapt ? m.qkv : nullptr);
-    void* plane = x ? nullptr : m.gemm.i8_plane();
-    gdn_recurrence_bf16(state, conv, m.qkv, (const float*) wc->data, m.gate, m.beta, m.z, (const float*) wnm->data, EPS,
-                        m.gdn_work, m.y, T, m.cs, act, nullptr, nullptr, m.yn, nullptr, (int) HV, (int8_t*) plane,
-                        plane ? i8::plane_scales(plane, T, K) : nullptr, g.native_dense ? nullptr : x);
-    if (g.native_dense) bf16_to_f16(x, x, T * K, m.cs);
-    if (!dense_proj(m.gemm, g.native_dense, v, x, T, {{"ssm_out.weight", wo, m.bo}}, err, i8::Epilogue::StoreBF16))
-        return false;
-    if (adapt && !g.lora->add(v.layer(), Target::GdnOut, x, m.bo, T, m.cs, err)) return false;
+    if (!g.native_dense) {
+        if (adapt) {
+            // Routed LoRA (DeltaNet out): keep the product's FP16 rows in the retired qkv scratch and
+            // have the product quantize them, rather than fusing them into the int8 plane - the fused
+            // plane path cannot inject the delta. The rows bypass the TP amax hook (routed LoRA runs
+            // single-GPU); off-TP out_rows()/out_epi() are exactly m.bo/StoreBF16, what the delta needs.
+            uint16_t* x = m.qkv;
+            gdn_recurrence_bf16(state, conv, m.qkv, (const float*) wc->data, m.gate, m.beta, m.z, (const float*) wnm->data, EPS,
+                                m.gdn_work, m.y, T, m.cs, act, nullptr, nullptr, nullptr, nullptr, (int) HV, nullptr, nullptr, x);
+            if (!defer_output(wo) && !dense_proj(m.gemm, false, v, x, T, {{"ssm_out.weight", wo, out_rows()}}, err, out_epi()))
+                return false;
+            if (!g.lora->add(v.layer(), Target::GdnOut, x, m.bo, T, m.cs, err)) return false;
+        } else {
+            // the norm writes ssm_out's int8 activations into the bound plane; under TP each token's scale is the full
+            // row's (both ranks' heads), and the product's FP32 partial goes to the all-reduce
+            void* plane = m.gemm.i8_plane();
+            basalt::kernels::GdnRowAmaxHook hook;
+            if (m.tp_sync != nullptr) {
+                hook.buf = m.tp_amax;
+                hook.rank = m.tp_sync->rank;
+                hook.user = (void*) m.tp_sync;
+                hook.exchange = tp_amax_exchange;
+                basalt::kernels::gdn_row_amax_hook(&hook);
+            }
+            gdn_recurrence_bf16(state, conv, m.qkv, (const float*) wc->data, m.gate, m.beta, m.z, (const float*) wnm->data, EPS,
+                                m.gdn_work, m.y, T, m.cs, act, nullptr, nullptr, nullptr, nullptr, (int) HV, (int8_t*) plane,
+                                i8::plane_scales(plane, T, K));
+            if (m.tp_sync != nullptr) basalt::kernels::gdn_row_amax_hook(nullptr);
+            if (!defer_output(wo) && !dense_proj(m.gemm, false, v, nullptr, T, {{"ssm_out.weight", wo, out_rows()}}, err, out_epi()))
+                return false;
+        }
+    } else {
+        // native GGUF blocks: the norm's BF16 rows as the FP16 rows of the dequantized product
+        gdn_recurrence_bf16(state, conv, m.qkv, (const float*) wc->data, m.gate, m.beta, m.z, (const float*) wnm->data, EPS,
+                            m.gdn_work, m.y, T, m.cs, act, nullptr, nullptr, nullptr, nullptr, (int) HV, nullptr, nullptr, m.yn);
+        if (!dense_proj(m.gemm, true, v, m.yn, T, {{"ssm_out.weight", wo, out_rows()}}, err, out_epi()))
+            return false;
+    }
     ++gdn_index;
     return true;
 }

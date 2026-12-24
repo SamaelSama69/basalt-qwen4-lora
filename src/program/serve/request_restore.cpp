@@ -211,6 +211,12 @@ Flow Request::restore() {
     const auto eligible = [&](int slot, const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs) {
         return starts_with(ids, imgs) && runtime_.slot_copy_possible(slot, (int64_t) ids.size());
     };
+    // The fork's generation-keyed park match: best()'s generation parameter defaults to 0, and a
+    // request must only match parked conversations of its own adapter generation.  Used by the source
+    // selection below and by the post-disk-shed recheck further down.
+    const auto find_park = [&] {
+        return runtime_.conversations->best(ids32, runtime_.req_imgs, want_cvec, runtime_.request_lora_generation);
+    };
     const auto select_sources = [&] {
         resume = 0;
         from_live = false;
@@ -238,11 +244,7 @@ Flow Request::restore() {
         slot_tokens = from.tokens;
         slot_ck = from.at;
         slot_chain = from.chain;
-        // The fork's generation-keyed park match: best()'s generation parameter defaults to 0, and a
-        // request must only match parked conversations of its own adapter generation.
-        parked = allow_cached
-            ? runtime_.conversations->best(ids32, runtime_.req_imgs, want_cvec, runtime_.request_lora_generation)
-            : basalt::core::ConversationCache::Match{};
+        parked = allow_cached ? find_park() : basalt::core::ConversationCache::Match{};
         in_tokens = parked.tokens;   // where the incoming image continues: the RAM tier's match or the disk's
         in_live = parked.live;
         // the disk tier, when it holds a longer start than every other source: read back cut at its match, after the

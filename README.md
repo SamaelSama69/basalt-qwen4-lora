@@ -2,16 +2,16 @@
 
 > **What this is:** a merge of the [ReGo2552/basalt-qwen4-lora](https://github.com/ReGo2552/basalt-qwen4-lora) runtime-PEFT-LoRA fork of [Basalt](https://github.com/jesdga95/basalt) with the **latest upstream Basalt** (post-v0.11.0), tuned for one specific production setup: a single-user [OpenCode](https://opencode.ai) coding agent on a local RTX PRO 6000 Blackwell, serving a Qwen4-35B-A3B NVFP4 pack with the Hugging Face **OpenCode harness LoRA adapter** hot-swappable at runtime.
 >
-> **Status:** 🚧 baseline build in progress → merge with upstream HEAD pending. See [Status board](#status-board) and [Test log](#test-log-living). This README is kept current with measured facts as work proceeds.
+> **Status:** ✅ merge with upstream HEAD **committed** (`merge/upstream-head`, 32/32 conflicts resolved, generation-keyed audit done) → Phase 4 validation gate on the merged build is next. See [Status board](#status-board) and [Test log](#test-log-living). This README is kept current with measured facts as work proceeds.
 
 | | |
 |---|---|
 | **License** | MIT (upstream Basalt © 2026 Jesús Gulfo; LoRA fork © ReGo2552) |
-| **Engine base** | Basalt `v0.7.3-471-g7e8de8d2` + LoRA stack (22 commits) — *merging to upstream HEAD `f236ba1d` (post-v0.11.0)* |
+| **Engine base** | Basalt `v0.7.3-471-g7e8de8d2` + LoRA stack (22 commits) — **merged with upstream `779aa53b6`** (post-v0.11.0) on branch `merge/upstream-head` |
 | **Model** | Qwen4-35B-A3B, NVFP4 `.basalt` pack (format v2, ~33 GiB) |
 | **Adapter** | [`harness-hub/Qwen4-35B-A3B-opencode-adapted`](https://huggingface.co/harness-hub/Qwen4-35B-A3B-opencode-adapted) (Apache-2.0) |
 | **Target GPU** | NVIDIA RTX PRO 6000 Blackwell Workstation (sm_120, 97,887 MiB) |
-| **Last updated** | 2026-12-23 (baseline build ✅ + baseline validation ✅ — fork works with pack + adapter) |
+| **Last updated** | 2026-12-24 (merge committed ✅ + call-site audit done ✅ — Phase 4 validation next) |
 
 ---
 
@@ -75,12 +75,15 @@ HF-reported gains (evaluated under OpenCode 2.2.7, temp 1.0, 256K context, web t
 |---|---|
 | Fork base (merge-base with upstream) | `7e8de8d` = `v0.7.3-471-g7e8de8d2` |
 | Fork-specific commits | **22** (several wide: 50 files/+1427, 43/+1915, 27/+958, 28/+713, 7/+4309) |
-| Upstream target | HEAD `f236ba1d` (post-**v0.11.0** release `14a54d72`) — user decision 2026-12-23 |
+| Upstream target | re-pinned HEAD **`779aa53b6`** (post-**v0.11.0**; target moved f236ba1d → 779aa53b6 during refetch, +6 commits) — user decision 2026-12-23: absolute latest |
 | Upstream delta from fork base | **1,477 commits** (749 to v0.10.0; 728 from v0.10.0 to HEAD) |
 | Files changed by fork | 137 |
 | Files changed by upstream (to v0.10.0 / HEAD) | 1,276 / — |
 | **Overlap (conflict surface)** | **88 files** vs HEAD (73 vs v0.10.0) — core `qwen4exp` decode/prefill/verify/kernels/load + serve handlers |
-| Strategy | single `git merge upstream/main` into the fork; resolve the 88 overlaps once (preferred over rebasing 22 wide commits) |
+| Strategy | single `git merge --no-ff --no-commit 779aa53b6` into the fork on `merge/upstream-head`; resolve the overlaps once (preferred over rebasing 22 wide commits) |
+| **Merge result** | ✅ **commit `eba30336a`** (2026-12-24): 32 conflicts resolved — upstream = new base structure, fork LoRA hooks re-applied as additive instrumentation; README keep-ours; ci.yml union; rollback tag `pre-merge-baseline` at `ce3a5acd3` |
+| **Post-merge audit** | ✅ generation-keyed call sites (`best`/`covers_park`/`drop_superseded`/`erase_generation`) verified on the merged tree; one leak found + fixed (`session_request_read.cpp held_tokens()` — `best()` now keyed by request generation, disk tier gated like restore()) |
+| Validation | ⏳ Phase 4 gate pending: merged SOLO build on box, ctest LoRA suite, serve tests, QA-doc procedures, load/unload/reload cycle, greedy_identity --slots, spec-0 + spec-8 like-for-like |
 
 ## Status board
 
@@ -88,9 +91,9 @@ HF-reported gains (evaluated under OpenCode 2.2.7, temp 1.0, 256K context, web t
 - [x] **GitHub baseline:** public repo created, fork `main` pushed
 - [x] **Phase 2a — baseline build:** 500/500 targets; `bin/basalt` (226 MB) + `basalt-vision`/`bench`/`device`; `.venv` via uv (9 packages)
 - [x] **Phase 2b — baseline validation:** pack load ✅ → adapter register ✅ → per-request `"lora"` inference ✅ → reasoning ✅ → tool calls ✅ → speed measured (Test log)
-- [ ] **Phase 3 — merge** `upstream/main` (HEAD) into fork; resolve 88 overlap files; plan review via spec-reviewer gate
-- [ ] **Phase 3b — Batch-LoRA enablement (NEW, user requirement "max running 64 + fix this lora limitation"):** audit fork's LoRA hooks for batch-row coverage → single-active-generation batch design (all requests share `qwen4-opencode`; mixed adapters refuse/serialize) → relax Python/C++ solo gates → drafter interaction → parity + new batch-correctness tests. Fallbacks: solo-LoRA + batch-non-LoRA hybrid, or solo-only documented.
-- [ ] **Phase 4 — rebuild merged engine** + re-validate (pack, adapter, inference, perf vs v0.10.0 reference above)
+- [x] **Phase 3 — merge** `upstream/main` (re-pinned `779aa53b6`) into fork: commit `eba30336a` on `merge/upstream-head`; 32/32 conflicts resolved per reviewed plan (spec-reviewer rounds 1–2); generation-keyed call-site audit done (1 leak fixed)
+- [ ] **Phase 3b — Batch-LoRA enablement (NEW, user requirement "max running 64 + fix this lora limitation"):** audit fork's LoRA hooks for batch-row coverage → single-active-generation batch design (all requests share `qwen4-opencode`; mixed adapters refuse/serialize) → relax Python/C++ solo gates → drafter interaction → parity + new batch-correctness tests. Fallbacks: solo-LoRA + batch-non-LoRA hybrid, or solo-only documented. *(Runs after the Phase 4 gate — sequencing is blocking.)*
+- [ ] **Phase 4 — rebuild merged engine** + re-validate (pack, adapter, inference, perf vs v0.10.0 reference above; spec-0 vs 139.8, spec-8 vs 257.3 attribution baselines)
 - [ ] **Phase 5 — use-case wiring:** port 8990 alongside official Basalt 8989, OpenCode provider config, launch script
 - [ ] **Phase 6 — docs & review:** README kept current, architecture review, final summary
 
@@ -216,12 +219,19 @@ Environment note: vLLM on 8998 had already stopped on its own; official Basalt 8
 
   spec-8 ≈ 1.84–1.97× over spec-0; LoRA overhead under speculation ≈ 2.6%. Gap vs official v0.10.0 (1,058 tok/s) expected — fork base lacks 749+ upstream qwen4exp optimizations and serves n-gram from SSD (`--ple-io direct`). **257.3 is the Phase-4 attribution baseline.** (8990 server now runs this spec-8 config, PID 77348.)
 
+### 2026-12-24 — merge with upstream HEAD: committed + audited
+- **Merge executed** on `merge/upstream-head`: `git merge --no-ff --no-commit 779aa53b6` (merge-base `7e8de8d278...` verified; rerere on). **32 conflicts resolved** (1,926 files staged), committed as **`eba30336a`**; branch + rollback tag `pre-merge-baseline` pushed to GitHub.
+- Resolution policy (reviewed plan v2): upstream = new base structure; fork's routed-LoRA hooks re-applied as additive instrumentation (pool_native.cpp 8 hooks; cache_size.cpp `lora_map` folded into upstream's late-bytes reserve + ram_reserve delta convention; memory_plan.cpp LoRA workspace block; qsa.cpp `adapt_qkv` on upstream's head-count norm_rope flow; gdn.cpp adapt branch inside upstream's tp_sync/defer_output flow). README keep-ours; ci.yml union; fork-only files keep fork's.
+- Hardest overlap — `request_restore.cpp` (fork generation-isolated prefix caching vs upstream KV copy-on-write `bf6f4dfc` + admit_room restructure): fork's gates carried into upstream's `select_sources` — `best()` keyed by `request_lora_generation`, `same_generation` live-chain gate, `keep_live_draft` retention, generation-change clears the solo book, incoming `adapter_generation` checked before the disk read.
+- **Mandatory post-merge audit** (bare `best(` / `covers_park` / `drop_superseded` / `erase_generation` on the merged tree): every in-memory site verified generation-keyed. **One leak found + fixed:** `session_request_read.cpp held_tokens()` called `best()` without the generation (the `= 0` default would count another generation's parked conversations) — now keyed by `request_lora_generation`, and its disk-tier read gated `!scoped` like `restore()` does. Bind order verified: the request generation is bound at parse time ("Bind before the first prompt operation"), before `held_tokens()` can run.
+- Not yet done (Phase 4): merged build on box + full validation suite (ctest LoRA suite, serve tests, QA-doc procedures, load/unload/reload cycle, greedy_identity --slots, spec-0/spec-8 like-for-like). Watch item from the merge: confirm the KV-format switches (`KvSwitches` → `qsa_set_kv_int8/fp4/hybrid/k8v5`) are still instantiated after upstream's memory-plan rework — a serve smoke test will expose it.
+
 ### Pending (to be filled in)
 - [x] Baseline build completion + `bin/basalt` + `.venv` verification — DONE (above)
 - [x] Fork engine loads the v2 NVFP4 pack — DONE (19.6 GiB, 6.9 s)
 - [x] Adapter registers via `/v1/load_lora_adapter`; `X-LoRA-Generation` observed — DONE (gen 1)
 - [x] Chat completion with `"lora":"qwen4-opencode"` returns sane output; reasoning/tool fields intact — DONE
-- [ ] Drafter-enabled speed run (`--drafter dflash2 --spec 8 --prompt-cache 6`) in LoRA mode
+- [x] Drafter-enabled speed run (`--drafter dflash2 --spec 8 --prompt-cache 6`) in LoRA mode — DONE pre-merge on fork-main (257.3 tok/s; attribution baseline)
 - [ ] Context ceiling probe beyond 256K on fork base (1M is what official v0.10.0 does)
 - [ ] Post-merge rebuild: same tests re-run on merged engine (upstream HEAD)
 - [ ] OpenCode end-to-end session through the fork provider

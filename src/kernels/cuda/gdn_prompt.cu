@@ -514,7 +514,8 @@ __global__ void __launch_bounds__(kNormWarps * 32) gdn_out_norm_token_kernel(con
                                                                             float* __restrict__ rowmax, uint16_t* __restrict__ y16,
                                                                             float* __restrict__ yn, GdnGate act,
                                                                             float* __restrict__ amax_out = nullptr,
-                                                                            const float* __restrict__ amax_in = nullptr) {
+                                                                            const float* __restrict__ amax_in = nullptr,
+                                                                            bool yh_native_round = true) {
     constexpr bool Keep = Out == NormOut::E4M3 || Out == NormOut::I8;   // the values kept for a rounding by the token amax
     __shared__ float red[kNormWarps];
     constexpr int kNormHeads = (HV + kNormWarps - 1) / kNormWarps;
@@ -546,7 +547,7 @@ __global__ void __launch_bounds__(kNormWarps * 32) gdn_out_norm_token_kernel(con
             if constexpr (Out == NormOut::Half) {
                 if (y16) {
                     float f = val;
-                    if constexpr (std::is_same_v<In, __nv_bfloat16>) {
+                    if (yh_native_round && std::is_same_v<In, __nv_bfloat16>) {
                         // The native projection consumes the BF16 norm row converted to finite FP16.
                         // Keep the intermediate rounding and the old conversion's NaN handling.
                         f = __bfloat162float(__float2bfloat16_rn(val));
@@ -716,7 +717,8 @@ template <class In, int HK, int HV>
 void recurrence_impl(float* state, float* history, const In* qkv, const float* conv_w, const float* gate,
                      const float* beta, const In* z, const float* gamma, float eps, void* work, __nv_bfloat16* y, uint16_t* y16,
                      int64_t T, void* stream, GdnGate act, float* yn, uint8_t* y8, float* y8_scale,
-                     uint16_t* yn16 = nullptr, float* rowmax = nullptr, int8_t* yq = nullptr, float* yq_scale = nullptr) {
+                     uint16_t* yn16 = nullptr, float* rowmax = nullptr, int8_t* yq = nullptr, float* yq_scale = nullptr,
+                     bool yh_native_round = true) {
     if (T > 0) {
         constexpr int C = conv_channels<HK, HV>();
         const cudaStream_t s = (cudaStream_t) stream;
@@ -764,7 +766,7 @@ void recurrence_impl(float* state, float* history, const In* qkv, const float* c
                 z, gamma, eps, y, nullptr, nullptr, reinterpret_cast<__nv_bfloat16*>(yn16), rowmax, nullptr, nullptr, act);
         else if (y16 || yn)
             gdn_out_norm_token_kernel<In, NormOut::Half, HV><<<(unsigned) T, NT, 0, s>>>(z, gamma, eps, y, nullptr, nullptr,
-                                                                                    nullptr, nullptr, y16, yn, act);
+                                                                                    nullptr, nullptr, y16, yn, act, nullptr, nullptr, yh_native_round);
     }
     check("gdn_recurrence");
 }
@@ -788,18 +790,18 @@ void gdn_recurrence(float* state, float* history, const float* qkv, const float*
 void gdn_recurrence_bf16(float* state, float* history, const uint16_t* qkv, const float* conv_w, const float* gate,
                          const float* beta, const uint16_t* z, const float* gamma, float eps, void* work, void* y, int64_t T,
                          void* stream, GdnGate act, uint8_t* y8, float* y8_scale, uint16_t* yn16, float* rowmax, int v_heads,
-                         int8_t* yq, float* yq_scale, uint16_t* yh) {
+                         int8_t* yq, float* yq_scale, uint16_t* yh, bool yh_native_round) {
     const auto* qb = reinterpret_cast<const __nv_bfloat16*>(qkv);
     const auto* zb = reinterpret_cast<const __nv_bfloat16*>(z);
     if (v_heads == 16)
         recurrence_impl<__nv_bfloat16, 8, 16>(state, history, qb, conv_w, gate, beta, zb, gamma, eps, work, static_cast<__nv_bfloat16*>(y), yh, T, stream, act,
-                                              nullptr, y8, y8_scale, yn16, rowmax, yq, yq_scale);
+                                              nullptr, y8, y8_scale, yn16, rowmax, yq, yq_scale, yh_native_round);
     else if (v_heads == 32)
         recurrence_impl<__nv_bfloat16, 16, 32>(state, history, qb, conv_w, gate, beta, zb, gamma, eps, work, static_cast<__nv_bfloat16*>(y), yh, T, stream, act,
-                                               nullptr, y8, y8_scale, yn16, rowmax, yq, yq_scale);
+                                               nullptr, y8, y8_scale, yn16, rowmax, yq, yq_scale, yh_native_round);
     else
         recurrence_impl<__nv_bfloat16, 16, 48>(state, history, qb, conv_w, gate, beta, zb, gamma, eps, work, static_cast<__nv_bfloat16*>(y), yh, T, stream, act,
-                                               nullptr, y8, y8_scale, yn16, rowmax, yq, yq_scale);
+                                               nullptr, y8, y8_scale, yn16, rowmax, yq, yq_scale, yh_native_round);
 }
 
 void gdn_prompt_warm() {

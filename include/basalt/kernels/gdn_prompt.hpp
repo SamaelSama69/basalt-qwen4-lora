@@ -33,12 +33,14 @@ void gdn_recurrence(float* state, float* history, const float* qkv, const float*
 /// straight to E4M3 (y8, y8_scale), or as the rows of an i8_gemm plane (yq, yq_scale: codes [T][v_heads * 128], scales
 /// [T]), or else rounded to BF16 (yn16) with each token's largest |value| as stored (rowmax, for
 /// fp4_dense::quantize_amax). The native FP16 product instead takes that same BF16 rounding converted
-/// to finite-range FP16 (yh), with no intermediate row or maximum.
+/// to finite-range FP16 (yh), with no intermediate row or maximum.  yh_native_round = false drops the
+/// BF16 intermediate rounding: yh then holds the plain FP16 rounding of each norm value - the rows an
+/// i8 quantization of the same values would consume (the LoRA keep-norm path's bitwise invariant).
 void gdn_recurrence_bf16(float* state, float* history, const uint16_t* qkv, const float* conv_w, const float* gate,
                          const float* beta, const uint16_t* z, const float* gamma, float eps, void* work, void* y, int64_t T,
                          void* stream, GdnGate act, uint8_t* y8, float* y8_scale, uint16_t* yn16 = nullptr,
                          float* rowmax = nullptr, int v_heads = 48, int8_t* yq = nullptr, float* yq_scale = nullptr,
-                         uint16_t* yh = nullptr);
+                         uint16_t* yh = nullptr, bool yh_native_round = true);
 
 /// TP=2: while set (this thread), the int8 norm's per-token scale is the amax over both ranks' heads
 /// (each rank's half of a row quantized with the full row's scale, the one card's codes): the norm runs once for each

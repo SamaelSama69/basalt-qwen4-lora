@@ -42,11 +42,13 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
         if (adapt) {
             // Routed LoRA (DeltaNet out): keep the product's FP16 rows in the retired qkv scratch and
             // have the product quantize them, rather than fusing them into the int8 plane - the fused
-            // plane path cannot inject the delta. The rows bypass the TP amax hook (routed LoRA runs
+            // plane path cannot inject the delta. The rows are the plain FP16 rounding of the norm
+            // values (yh_native_round=false): bitwise the i8 path's round_f16 input, the invariant
+            // gdn_lora_parity checks. The rows bypass the TP amax hook (routed LoRA runs
             // single-GPU); off-TP out_rows()/out_epi() are exactly m.bo/StoreBF16, what the delta needs.
             uint16_t* x = m.qkv;
             gdn_recurrence_bf16(state, conv, m.qkv, (const float*) wc->data, m.gate, m.beta, m.z, (const float*) wnm->data, EPS,
-                                m.gdn_work, m.y, T, m.cs, act, nullptr, nullptr, nullptr, nullptr, (int) HV, nullptr, nullptr, x);
+                                m.gdn_work, m.y, T, m.cs, act, nullptr, nullptr, nullptr, nullptr, (int) HV, nullptr, nullptr, x, false);
             if (!defer_output(wo) && !dense_proj(m.gemm, false, v, x, T, {{"ssm_out.weight", wo, out_rows()}}, err, out_epi()))
                 return false;
             if (!g.lora->add(v.layer(), Target::GdnOut, x, m.bo, T, m.cs, err)) return false;

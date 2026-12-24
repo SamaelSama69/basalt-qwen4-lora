@@ -328,7 +328,7 @@ int check_gdn_lora(int T, uint64_t seed, basalt::kernels::GdnGate act) {
         ck(cudaMemcpy(b.hist, in.hist0, hist_n * sizeof(float), cudaMemcpyDeviceToDevice), "history");
         basalt::kernels::gdn_recurrence_bf16(b.state, b.hist, qkv, in.conv_w, in.gate, in.beta, z, in.gamma, EPS,
                                               b.work, b.yb, T, nullptr, act, nullptr, nullptr, nullptr, nullptr, heads,
-                                              keep ? nullptr : plane, keep ? nullptr : scales, keep ? qkv : nullptr);
+                                              keep ? nullptr : plane, keep ? nullptr : scales, keep ? qkv : nullptr, false);
         if (keep) i8::quantize(qkv, i8::In::F16, T, width, width, plane, nullptr);
         ck(cudaDeviceSynchronize(), "GDN norm");
     };

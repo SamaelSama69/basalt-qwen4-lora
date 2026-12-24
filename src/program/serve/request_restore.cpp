@@ -173,7 +173,7 @@ Flow Request::restore() {
                 // to another adapter generation.  Drop it cold - the request re-reads its prompt from zero,
                 // and the full read overwrites whatever the dropped state held.  The bookkeeping clears
                 // below (cached/end_partial/checks) are shared with the offer path.
-                slot_session(slot_b).kv_trim(0);
+                runtime_.slot_session(slot_b).kv_trim(0);
                 sb.ids.clear();
                 sb.imgs.clear();
                 sb.swap.clear();

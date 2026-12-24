@@ -2,7 +2,7 @@
 
 > **What this is:** a merge of the [ReGo2552/basalt-qwen4-lora](https://github.com/ReGo2552/basalt-qwen4-lora) runtime-PEFT-LoRA fork of [Basalt](https://github.com/jesdga95/basalt) with the **latest upstream Basalt** (post-v0.11.0), tuned for one specific production setup: a single-user [OpenCode](https://opencode.ai) coding agent on a local RTX PRO 6000 Blackwell, serving a Qwen4-35B-A3B NVFP4 pack with the Hugging Face **OpenCode harness LoRA adapter** hot-swappable at runtime.
 >
-> **Status:** ✅ merge with upstream HEAD **committed** (`merge/upstream-head`, 32/32 conflicts resolved, generation-keyed audit done) → Phase 4 validation gate on the merged build is next. See [Status board](#status-board) and [Test log](#test-log-living). This README is kept current with measured facts as work proceeds.
+> **Status:** 🚧 Phase 4 validation gate **in progress** — merged build done, host-side suites green except one merge-semantics fix (`b2c4c06d5`) awaiting its re-run; server-side tests queued behind a GPU window. See [Status board](#status-board) and [Test log](#test-log-living). This README is kept current with measured facts as work proceeds.
 
 | | |
 |---|---|
@@ -11,7 +11,7 @@
 | **Model** | Qwen4-35B-A3B, NVFP4 `.basalt` pack (format v2, ~33 GiB) |
 | **Adapter** | [`harness-hub/Qwen4-35B-A3B-opencode-adapted`](https://huggingface.co/harness-hub/Qwen4-35B-A3B-opencode-adapted) (Apache-2.0) |
 | **Target GPU** | NVIDIA RTX PRO 6000 Blackwell Workstation (sm_120, 97,887 MiB) |
-| **Last updated** | 2026-12-24 (merge committed ✅ + call-site audit done ✅ — Phase 4 validation next) |
+| **Last updated** | 2026-12-24 (Phase 4: merged build ✅ + host suites ✅ except `gdn_lora_parity` — fixed `b2c4c06d5`, re-run pending) |
 
 ---
 
@@ -83,7 +83,8 @@ HF-reported gains (evaluated under OpenCode 2.2.7, temp 1.0, 256K context, web t
 | Strategy | single `git merge --no-ff --no-commit 779aa53b6` into the fork on `merge/upstream-head`; resolve the overlaps once (preferred over rebasing 22 wide commits) |
 | **Merge result** | ✅ **commit `eba30336a`** (2026-12-24): 32 conflicts resolved — upstream = new base structure, fork LoRA hooks re-applied as additive instrumentation; README keep-ours; ci.yml union; rollback tag `pre-merge-baseline` at `ce3a5acd3` |
 | **Post-merge audit** | ✅ generation-keyed call sites (`best`/`covers_park`/`drop_superseded`/`erase_generation`) verified on the merged tree; one leak found + fixed (`session_request_read.cpp held_tokens()` — `best()` now keyed by request generation, disk tier gated like restore()) |
-| Validation | ⏳ Phase 4 gate pending: merged SOLO build on box, ctest LoRA suite, serve tests, QA-doc procedures, load/unload/reload cycle, greedy_identity --slots, spec-0 + spec-8 like-for-like |
+| **Fixes during validation** | `63171b53f` — orphaned `find_park` lambda restored (fork post-disk-shed recheck lived outside the conflict region); `b2c4c06d5` — `yh_native_round` flag distinguishing the GDN norm's two FP16-row consumers (upstream `c2c298663` native-GGUF BF16 rounding vs the fork LoRA path's bitwise-I8 invariant; detail in Test log) |
+| Validation | 🚧 Phase 4 gate **in progress**: merged build ✅ (1,328 targets, `bin/basalt` 250 MB); ctest LoRA suite 12/13 (`gdn_lora_parity` → fixed by `b2c4c06d5`, re-run pending), regression 11/11 ✅, serve pytest 57+21 ✅, QA-doc host checks ✅; server-side tests (8990 launch, canaries, perf vs 139.8/257.3, greedy_identity, reload cycle) pending a GPU window |
 
 ## Status board
 
@@ -93,7 +94,7 @@ HF-reported gains (evaluated under OpenCode 2.2.7, temp 1.0, 256K context, web t
 - [x] **Phase 2b — baseline validation:** pack load ✅ → adapter register ✅ → per-request `"lora"` inference ✅ → reasoning ✅ → tool calls ✅ → speed measured (Test log)
 - [x] **Phase 3 — merge** `upstream/main` (re-pinned `779aa53b6`) into fork: commit `eba30336a` on `merge/upstream-head`; 32/32 conflicts resolved per reviewed plan (spec-reviewer rounds 1–2); generation-keyed call-site audit done (1 leak fixed)
 - [ ] **Phase 3b — Batch-LoRA enablement (NEW, user requirement "max running 64 + fix this lora limitation"):** audit fork's LoRA hooks for batch-row coverage → single-active-generation batch design (all requests share `qwen4-opencode`; mixed adapters refuse/serialize) → relax Python/C++ solo gates → drafter interaction → parity + new batch-correctness tests. Fallbacks: solo-LoRA + batch-non-LoRA hybrid, or solo-only documented. *(Runs after the Phase 4 gate — sequencing is blocking.)*
-- [ ] **Phase 4 — rebuild merged engine** + re-validate (pack, adapter, inference, perf vs v0.10.0 reference above; spec-0 vs 139.8, spec-8 vs 257.3 attribution baselines)
+- [ ] **Phase 4 — rebuild merged engine** + re-validate (pack, adapter, inference, perf vs v0.10.0 reference above; spec-0 vs 139.8, spec-8 vs 257.3 attribution baselines) — 🚧 in progress: build ✅, host-side suites ✅ except `gdn_lora_parity` (fixed `b2c4c06d5`, re-run pending), server-side tests pending a GPU window (Test log)
 - [ ] **Phase 5 — use-case wiring:** port 8990 alongside official Basalt 8989, OpenCode provider config, launch script
 - [ ] **Phase 6 — docs & review:** README kept current, architecture review, final summary
 
@@ -226,6 +227,18 @@ Environment note: vLLM on 8998 had already stopped on its own; official Basalt 8
 - **Mandatory post-merge audit** (bare `best(` / `covers_park` / `drop_superseded` / `erase_generation` on the merged tree): every in-memory site verified generation-keyed. **One leak found + fixed:** `session_request_read.cpp held_tokens()` called `best()` without the generation (the `= 0` default would count another generation's parked conversations) — now keyed by `request_lora_generation`, and its disk-tier read gated `!scoped` like `restore()` does. Bind order verified: the request generation is bound at parse time ("Bind before the first prompt operation"), before `held_tokens()` can run.
 - Not yet done (Phase 4): merged build on box + full validation suite (ctest LoRA suite, serve tests, QA-doc procedures, load/unload/reload cycle, greedy_identity --slots, spec-0/spec-8 like-for-like). Merge watch item CLOSED: the KV-format switches (`KvSwitches`) are instantiated on the merged tree (upstream's own call in `plan_memory()`, plus load-time guards in `engine_run.cpp`) — the dropped fork block was a stale duplicate.
 
+### 2026-12-24 — Phase 4: merged build + first gate pass
+Box note: the box had rebooted — 8990 was already down, 8989 holds ~48 GB VRAM (not the ballooned 70), 48.7 GB VRAM free / 47 GB RAM avail / 50 GB disk. The merged engine (~14.5 GiB) fits alongside 8989 with no service stops.
+
+- **Build** (separate dir `basalt-lora-merged`, `BUILD_TESTING=ON`, `-j 8`): **1,328 targets** (baseline was 500). Two stops, both resolved:
+  1. `request_restore.cpp:399 'find_park' not declared` — the merge's conflict resolution inlined the fork's `best()` call and dropped the `find_park` lambda, but the fork's post-disk-shed recheck lives *outside* the conflict region. Fix `63171b53f`: lambda restored, both call sites use it.
+  2. `ffmpeg_abi_test` — **environmental, not a merge issue**: the box has a partial FFmpeg header set (`libavformat` present, `libswscale` missing) and the upstream cmake registers the test when *any* FFmpeg header is found. No passwordless sudo for an apt fix, so the build ran with ninja keep-going and the one test is excluded from the gate (`sudo apt install libswscale-dev` restores a full-green tree later).
+  → Build complete: `bin/basalt` **249,936,240 B**.
+- **ctest LoRA suite: 12/13.** `gdn_lora_parity` failed ("INT8 plane, state and history FAIL", T=1 and T=17; upstream's `check_prefix` passed → recurrence intact). **Root cause:** upstream `c2c298663` ("write native prompt activations in the GDN normalization pass") changed the norm kernel's FP16-row (`y16`/`yh`) path to BF16-intermediate rounding + FP16 saturation for its native GGUF consumer — asserted bitwise by `bf16_chunk_test`. The fork's LoRA GdnOut path keeps the norm's FP16 rows in the qkv scratch for the product to quantize + delta, and requires the **plain** FP16 rounding — bitwise the I8 path's `round_f16(val)` input. Same parameter, two semantic consumers; the merge took upstream's kernel wholesale. **Fix `b2c4c06d5`:** `yh_native_round` flag (default `true` = upstream native semantics; the fork's adapt call and the parity test pass `false`). Re-run pending the validation window.
+- **Regression pattern (conversation/cache/restore/session): 11/11 ✅. Serve pytest (`test_lora.py`, `test_openapi.py`, `test_security.py`): 57 passed + 21 subtests ✅.**
+- **QA-doc host checks ✅:** `test_lora_reference.py` 5/5; FP64 projection probe — QSA/DeltaNet/GDN/shared rows at max_abs ~1e-16, routed 1,572,864 CPU outputs at 2.0e-07 (within the documented `2e-6 + 1e-5·|ref|` tolerance); the layer-0 QSA rejection is the expected one.
+- Pending in this phase: `gdn_lora_parity` + `bf16_chunk_test` + full LoRA-suite re-run after `b2c4c06d5`; server-side gate on 8990 (pack load, adapter register, LORA-OK/reasoning/tools canaries, `/metrics`-delta perf vs 139.8 spec-0 / 257.3 spec-8, `greedy_identity --slots`, load/unload/reload cycle, QA-doc HTTP procedures).
+
 ### Pending (to be filled in)
 - [x] Baseline build completion + `bin/basalt` + `.venv` verification — DONE (above)
 - [x] Fork engine loads the v2 NVFP4 pack — DONE (19.6 GiB, 6.9 s)
@@ -233,7 +246,7 @@ Environment note: vLLM on 8998 had already stopped on its own; official Basalt 8
 - [x] Chat completion with `"lora":"qwen4-opencode"` returns sane output; reasoning/tool fields intact — DONE
 - [x] Drafter-enabled speed run (`--drafter dflash2 --spec 8 --prompt-cache 6`) in LoRA mode — DONE pre-merge on fork-main (257.3 tok/s; attribution baseline)
 - [ ] Context ceiling probe beyond 256K on fork base (1M is what official v0.10.0 does)
-- [ ] Post-merge rebuild: same tests re-run on merged engine (upstream HEAD)
+- [ ] Post-merge rebuild: same tests re-run on merged engine (upstream HEAD) — 🚧 in progress (build + host suites done; `gdn_lora_parity` re-run + server-side gate pending — Test log 2026-12-24)
 - [ ] OpenCode end-to-end session through the fork provider
 
 ## Repository layout

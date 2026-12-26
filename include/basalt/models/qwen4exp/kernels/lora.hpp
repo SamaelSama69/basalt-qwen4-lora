@@ -52,6 +52,7 @@ public:
     bool unload_gen(uint64_t gen, std::string& err);
     uint64_t published() const { return published_; }
     bool has_gen(uint64_t gen) const;
+    size_t generation_count() const { return gens_.size(); }   // bound generations (item 5 multi-select)
 
     // Graphs keep a stable device descriptor even when no adapter is selected. Only eager
     // execution can skip a layer on the host's current rank.

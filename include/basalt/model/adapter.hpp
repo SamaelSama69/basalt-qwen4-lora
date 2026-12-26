@@ -179,6 +179,9 @@ struct PrefillRequest : PrefillCallbacks {
     const int32_t* tokens = nullptr;
     int n_tokens = 0;
     int64_t pos = 0;
+    /// The adapter generation this read's rows carry (item 5): the engine publishes that generation's
+    /// LoRA table before the read's kernels (0 = base).  Same carrier role as DecodeRequest's.
+    std::uint64_t generation = 0;
     /// Positions between these tokens and the read's stop, -1 unknown. State is saved or resumed only at that stop: a model
     /// may leave rows further back short of its last layers.
     int64_t rows_after = -1;

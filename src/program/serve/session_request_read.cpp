@@ -356,6 +356,7 @@ Flow SessionRequest::read_to(int64_t to) {
             pr.tokens = ids32.data() + at;
             pr.n_tokens = (int) (end - at);
             pr.pos = at;
+            pr.generation = rt_.request_lora_generation;   // item 5: the read publishes this request's generation
             pr.total_tokens = (int) (n - 1 - at);
             pr.rows_after = to - end;
             pr.more = end < n - 1;
@@ -397,6 +398,7 @@ Flow SessionRequest::read_to(int64_t to) {
             pr.tokens = ids32.data() + at;
             pr.n_tokens = (int) (end - at);
             pr.pos = at;
+            pr.generation = rt_.request_lora_generation;   // item 5: the read publishes this request's generation
             pr.total_tokens = (int) (n - 1 - at);
             pr.rows_after = to - end;
             pr.more = end < n - 1;

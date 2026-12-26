@@ -217,7 +217,7 @@ def cmd_probe():
     st, hd, resp = http("GET", "/lora_adapters")
     print(f"ADAPTERS status={st} body={resp}", flush=True)
     try:
-        req = urllib.request.Request("http://127.0.0.1:8990/metrics", method="GET")
+        req = urllib.request.Request(BASE.rsplit("/v1", 1)[0] + "/metrics", method="GET")
         with urllib.request.urlopen(req, timeout=30) as r:
             text = r.read().decode(errors="replace")
         for line in text.splitlines():

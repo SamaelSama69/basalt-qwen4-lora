@@ -153,10 +153,14 @@ void SessionRuntime::print_info() {
     // the solo window), so no request moves between the solo session and a slot
     const bool continuous = o.batch > 0 && !sessions_[0]->kv_pool_line().empty();
     // A one-slot model may have a KV pool even with one running request. LoRA mode advertises lora=1 ALONGSIDE
-    // the batch words when slots exist: single-active-generation batch sharing (Phase 5). The old solo-only XOR
-    // existed because the service FIFO serialized everything in solo mode; batch requests do not hold the FIFO
-    // (service_turn.py), so load/unload safety comes from the engine's all-slots-drained check instead.
-    const std::string batch_words = o.batch > 0 ? " batch_slots=" + std::to_string(o.batch) + " slot_cache=" +
+    // the batch words in MULTI-slot mode (batch > 1): single-active-generation batch sharing (Phase 5). The old
+    // solo-only XOR existed because the service FIFO serialized everything in solo mode; batch requests do not
+    // hold the FIFO (service_turn.py), so load/unload safety comes from the engine's all-slots-drained check
+    // instead. LoRA with batch <= 1 stays the proven solo advertisement (lora=1 only): advertising batch_slots=1
+    // would route the Python layer into its batch path, whose PMATCH slot matcher the engine refuses under
+    // runtime LoRA (the matcher wire carries no generation - commands.cpp).
+    const std::string batch_words = o.batch > 0 && (o.lora_root.empty() || o.batch > 1)
+                                        ? " batch_slots=" + std::to_string(o.batch) + " slot_cache=" +
                                                 std::to_string(o.prompt_cache > 0 ? 1 : 0) + " slot0_solo=1 solo_any_slot=1" +
                                                 (continuous ? " continuous=1" : "") + (slot_logit_bias() ? " slot_bias=1" : "")
                                         : std::string();

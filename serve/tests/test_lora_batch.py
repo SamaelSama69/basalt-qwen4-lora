@@ -213,6 +213,9 @@ while True:
             open(args[args.index("--log") + 1] + ".free", "a").write("PFREE\n")
         continue
     if line.startswith("PMATCH "):
+        if "--pmatch-err" in args:   # as the real engine under runtime LoRA: the matcher wire has no generation
+            print("ERR PMATCH is unavailable with runtime LoRA", flush=True)
+            continue
         pids = prompts[int(line.split()[1])]
         pairs = " ".join(f"{match(b, pids)}:{len(held_slot.get(b, []))}" for b in range(fit))
         print(f"PMATCH {line.split()[1]} {pairs}".rstrip(), flush=True)
@@ -372,7 +375,7 @@ os._exit(0)
 class BatchLoRA(unittest.TestCase):
     """The real ProcessEngine and Service over HTTP, the batch+LoRA fake behind them."""
 
-    def start(self, slots=4, holdme=False):
+    def start(self, slots=4, holdme=False, pmatch_err=False):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name) / "adapters"
@@ -388,6 +391,8 @@ class BatchLoRA(unittest.TestCase):
                  "--log", str(self.log)]
         if holdme:
             extra.append("--holdme")
+        if pmatch_err:
+            extra.append("--pmatch-err")
         real = subprocess.Popen
         with mock.patch.object(subprocess, "Popen",
                                lambda cmd, **kw: real([sys.executable, str(script), *cmd[1:]], **kw)):
@@ -495,6 +500,16 @@ class BatchLoRA(unittest.TestCase):
         self.assertEqual(self.chat(lora="A")["choices"][0]["message"]["content"], "A")
         self.call(UNLOAD, {"lora_name": "A"})                      # detaches (selected=0) and drops the entry
         self.assertEqual(self.chat()["choices"][0]["message"]["content"], "ok, done.")   # the base reply
+
+    def test_keyed_batch_chat_never_sends_pmatch(self):
+        # The real engine refuses PMATCH under runtime LoRA (its wire carries no generation). The Python
+        # batch layer must skip slot matching entirely (zero meet), never sending the command - if it sent
+        # PMATCH, the fake's ERR would fail this keyed chat. (Live-found 2026-12-26: solo and batch LoRA
+        # both 500'd with "PMATCH is unavailable with runtime LoRA" on the real engine.)
+        self.start(pmatch_err=True)
+        self.call(LOAD, {"lora_name": "A"})
+        self.assertEqual(self.chat(lora="A")["choices"][0]["message"]["content"], "A")
+        self.assertEqual(self.chat(lora="A")["choices"][0]["message"]["content"], "A")   # second turn too
 
     def test_unloaded_generation_is_not_loadable_key(self):
         self.start()

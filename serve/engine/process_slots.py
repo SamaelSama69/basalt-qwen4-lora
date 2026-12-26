@@ -335,6 +335,12 @@ class EngineSlots:
     def _meet(self, handle: int, born: int) -> tuple[list[int], set[int]]:
         """The tokens each slot covers and the slots whose latest turn this prompt keeps. The caller holds the
         control lines. The engine's counts of what each idle slot holds also correct ours."""
+        if getattr(self, "info", {}).get("lora") == 1:
+            # Runtime LoRA: the engine refuses PMATCH (the slot matcher wire carries no generation, so a match
+            # could name a previous adapter's prefix). v1 batch LoRA skips slot matching entirely - placement
+            # falls back to session ownership / held-count / LRU, and the engine's generation-keyed restore
+            # validates any reuse. Correctness over placement: no match is ever offered across generations.
+            return [0] * self.batch, set()
         self._send(f"PMATCH {handle}")
         line = self._drain_control("PMATCH", born=born)
         if line is None:

@@ -76,7 +76,7 @@ struct ModelGeometry {
     int64_t ple_eos = 248044;
 
     // Non-owning: installed at load, before any captures. The engine owns it until all graphs are destroyed.
-    const models::qwen4exp::lora::Device* lora = nullptr;
+    models::qwen4exp::lora::Device* lora = nullptr;   // non-const: the engine publishes per window (item 5)
 
     int64_t hc_dim() const { return hc * n_embd; }
     /// `layer % qsa_interval == qsa_interval - 1` is full attention.  Derived, not a second list.

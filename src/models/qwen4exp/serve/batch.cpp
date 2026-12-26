@@ -4,6 +4,7 @@
 #include "basalt/core/diag.hpp"
 #include "basalt/core/decode_host_timing.hpp"
 #include "basalt/core/window_clock.hpp"
+#include "basalt/models/qwen4exp/kernels/lora.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "session.hpp"
 
@@ -201,6 +202,34 @@ bool Engine::round_begin(int running, std::string& e) {
 // commit lands first; each row's pick goes to win_out.  The window is two halves: s0 runs settle, the rings, the slot
 // tables and the card-0 stage; s1 runs the stages after it (the chain's tail) and the counters.
 bool Engine::slot_windows(Session* const* ss, const basalt::model::DecodeRequest* reqs, int n, std::string& e) {
+    // Item 5: one window per generation group - the LoRA table publish is window-global, so a mixed
+    // window cannot serve two adapters.  A single distinct generation (the common case: every engine
+    // that loads one adapter, and every solo window) takes today's exact path; the publish inside s0
+    // is a no-op when the published table already is that generation's.
+    if (n > 1 && g.lora) {
+        std::uint64_t gens[basalt::kernels::kVerifyMaxT];
+        int ng = 0;
+        for (int i = 0; i < n; ++i) {
+            const std::uint64_t gen = reqs[i].generation;
+            bool found = false;
+            for (int k = 0; k < ng; ++k) if (gens[k] == gen) { found = true; break; }
+            if (!found) gens[ng++] = gen;
+        }
+        if (ng > 1) {
+            std::sort(gens, gens + ng);   // ascending: a deterministic group order per round
+            bool ok = true;
+            for (int k = 0; k < ng && ok; ++k) {
+                Session* ssub[basalt::kernels::kVerifyMaxT];
+                basalt::model::DecodeRequest rsub[basalt::kernels::kVerifyMaxT];
+                int ns = 0;
+                for (int i = 0; i < n; ++i)
+                    if (reqs[i].generation == gens[k]) { ssub[ns] = ss[i]; rsub[ns] = reqs[i]; ++ns; }
+                WinArgs w;
+                ok = slot_windows_s0(ssub, rsub, ns, 0, w, e) && slot_windows_s1(w, e);
+            }
+            return ok;
+        }
+    }
     WinArgs w;
     return slot_windows_s0(ss, reqs, n, 0, w, e) && slot_windows_s1(w, e);
 }
@@ -299,6 +328,10 @@ bool Engine::slot_windows_s0(Session* const* ss, const basalt::model::DecodeRequ
     w.n = n;
     w.R = R;
     w.w0 = Clock::now();
+    // Item 5: every row of this window carries one generation (the caller groups by it) - publish that
+    // generation's LoRA table on the run's stream before the kernels; a no-op when it is already
+    // published, so the single-generation path pays nothing.
+    if (g.lora && n > 0 && !g.lora->publish(reqs[0].generation, ch.v0->stream(), e)) return false;
     if (!ch.v0->run_slot_segs_one(slots, lens, n, tok, pos, win_pool_fn, w.chain != 0 ? (void*) &split_drive_b : win_pool_user, ch.out, e)) {
         if ((!w.piped || !ch.v0->zero_doorbell()) && drive.d.failed && drive.d.fail) e = drive.d.fail;
         return false;

@@ -40,6 +40,7 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
         w.d.tokens = w.win.data();
         w.d.n_tokens = w.T;
         w.d.pos = sl.p;
+        w.d.generation = sl.generation;   // item 5: the window publishes this generation's LoRA table
         w.d.next_token = w.headless ? nullptr : &w.out[(size_t) w.T - 1];   // a forced row's pick is never used
         return;
     }
@@ -117,6 +118,7 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
     w.d.tokens = w.win.data();
     w.d.n_tokens = T;
     w.d.pos = sl.p;
+    w.d.generation = sl.generation;   // item 5: the window publishes this generation's LoRA table
     (T > 1 ? w.d.row_tokens : w.d.next_token) = w.out.data();
     w.tree_acc = -1;
     if (T > 1 && !w.from_sfx && !w.from_grammar) w.d.tree_accepted = &w.tree_acc;

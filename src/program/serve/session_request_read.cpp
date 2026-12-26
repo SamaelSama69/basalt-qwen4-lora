@@ -644,6 +644,7 @@ Flow SessionRequest::read_windows(int64_t to, int fw) {
         d.tokens = ids32.data() + at;
         d.n_tokens = keep;
         d.pos = at;
+        d.generation = rt_.request_lora_generation;   // item 5: the read windows publish this request's generation
         d.next_token = &pick;
         mark_first_phase(FirstTokenTiming::Other);
         basalt::model::Result r = s->decode_window(d);

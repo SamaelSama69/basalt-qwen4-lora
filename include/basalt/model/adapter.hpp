@@ -133,6 +133,10 @@ struct DecodeRequest {
     const int32_t* tokens = nullptr;  ///< window of tokens, row 0 is the next position
     int n_tokens = 0;
     int64_t pos = 0;
+    /// The adapter generation this request's rows carry (item 5): the engine groups a batch window's
+    /// rows by it and publishes that generation's LoRA table before the run (0 = base).  The batch
+    /// driver stamps it from the slot's tag; a solo request stamps its own.
+    std::uint64_t generation = 0;
     int32_t* next_token = nullptr;    ///< greedy token after the window's last row (optional)
     /// The pick after each row (optional, [n_tokens]). The window's rows then stay until a later call starts at an earlier
     /// position, which drops those past it.

@@ -197,6 +197,26 @@ class Tokenizer:
                    list(md.get("tokenizer.ggml.token_type") or []) or None,
                    md.get("tokenizer.ggml.pre", "qwen35"), special)
 
+    @classmethod
+    def from_pack(cls, path) -> "Tokenizer":
+        """From a `.basalt` pack's `tokenizer/` sections, as `extract_metadata` writes them: no GGUF, no weights."""
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+        from model_file import ModelFile   # as _gguf_metadata does: imported here, not at module level
+        mf = ModelFile(path)
+        vocab = json.loads(mf.read("tokenizer/vocab.json"))
+        tokens: list[str | None] = [None] * (max(vocab.values(), default=-1) + 1)
+        for tok, i in vocab.items():
+            tokens[i] = tok
+        if any(t is None for t in tokens):
+            raise ValueError("tokenizer/vocab.json has gaps: its ids do not run 0..%d" % (len(tokens) - 1))
+        cfg = json.loads(mf.read("tokenizer/tokenizer.json"))
+        model = cfg.get("model")
+        if model != "gpt2":
+            raise ValueError("expected a byte-level BPE tokenizer (model 'gpt2'), got %r" % model)
+        return cls(tokens, [line for line in mf.read("tokenizer/merges.txt").decode("utf-8").split("\n") if line],
+                   json.loads(mf.read("tokenizer/token_type.json")) or None,
+                   cfg.get("pre", "qwen35"), cfg.get("special_ids"))
+
     # -------------------------------------------------------------- the algorithm
     def _bpe(self, word: str) -> list[str]:
         """Merge `word` (already byte-mapped) by lowest rank first, not left to right; long words go to _bpe_heap."""
@@ -445,15 +465,27 @@ def extract_metadata(md: dict, out_dir) -> dict:
 def main() -> int:
     import argparse
     ap = argparse.ArgumentParser()
-    ap.add_argument("--gguf", required=True)
-    ap.add_argument("--out", required=True)
+    src = ap.add_mutually_exclusive_group(required=True)
+    src.add_argument("--gguf", help="a GGUF file: extract its tokenizer into --out")
+    src.add_argument("--pack", help="a .basalt pack: load its tokenizer/ sections (nothing is written)")
+    ap.add_argument("--out", help="where to write tokenizer/ (with --gguf)")
     ap.add_argument("--check", action="store_true", help="round-trip a corpus and report")
     args = ap.parse_args()
-    cfg = extract(args.gguf, args.out)
-    print("tokenizer/: vocab %d, merges %d, pre %s, specials %s"
-          % (cfg["vocab_size"], cfg["n_merges"], cfg["pre"], cfg["special_ids"]))
+    tk = None
+    if args.pack:
+        if args.out:
+            ap.error("--out goes with --gguf: a pack already carries its tokenizer/")
+        tk = Tokenizer.from_pack(args.pack)
+        summary = (len(tk.tokens), len(tk.ranks), tk.pre, tk.special_ids)
+    else:
+        if not args.out:
+            ap.error("--out is required with --gguf")
+        cfg = extract(args.gguf, args.out)
+        summary = (cfg["vocab_size"], cfg["n_merges"], cfg["pre"], cfg["special_ids"])
+    print("tokenizer/: vocab %d, merges %d, pre %s, specials %s" % summary)
     if args.check:
-        tk = Tokenizer.from_gguf(args.gguf)
+        if tk is None:
+            tk = Tokenizer.from_gguf(args.gguf)
         corpus = ["", "Hello, world!", "  leading and trailing  ", "a\n\n\nb",
                   "def f(x):\n\treturn x  # comment\n", "\u4f60\u597d\uff0c\u4e16\u754c", "\u0645\u0631\u062d\u0628\u0627",
                   "\U0001f600\U0001f680\U0001f1fa\U0001f1f8", "e\u0301\u0301 combining", "\x00\x01\x7f control",

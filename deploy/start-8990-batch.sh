@@ -5,7 +5,11 @@
 # EXTRA_ARGS (word-split, appended last - e.g. the item-1 disk pass:
 #   BASALT_PORT=8991 EXTRA_ARGS="--conversation-cache-dir /tmp/item1-disk-store --conversation-cache-disk-mib 2048 --conversation-cache-disk-min-tokens 0" ./start-8990-batch.sh disk 4 int8 0)
 set -euo pipefail
-cd "$(dirname "$0")"
+# bin/basalt lives at the repo root; these launch scripts are tracked in deploy/ (one level
+# down) and also run from a root-level copy - resolve whichever directory holds the binary.
+HERE="$(cd "$(dirname "$0")" && pwd)"
+[ -x "$HERE/bin/basalt" ] || HERE="$(dirname "$HERE")"
+cd "$HERE"
 MODE="${1:-spec0}"; SLOTS="${2:-4}"; KV="${3:-int8}"; SPEC="${4:-0}"
 PORT="${BASALT_PORT:-8990}"
 # Machine-specific paths (override via env; defaults target the reference box).

@@ -3,7 +3,11 @@
 # User decisions 2026-12-26: 64 slots, ctx 262144/slot, no api-key (LAN-only), kv int8, spec auto-off.
 # PREREQ: ~16 GiB free VRAM; 8989 (official Basalt) and 8999 (pipecat) must stay untouched.
 set -euo pipefail
-cd "$(dirname "$0")"
+# bin/basalt lives at the repo root; these launch scripts are tracked in deploy/ (one level
+# down) and also run from a root-level copy - resolve whichever directory holds the binary.
+HERE="$(cd "$(dirname "$0")" && pwd)"
+[ -x "$HERE/bin/basalt" ] || HERE="$(dirname "$HERE")"
+cd "$HERE"
 SLOTS="${1:-64}"
 KV="${2:-int8}"
 LOG=/tmp/merged-prod.log

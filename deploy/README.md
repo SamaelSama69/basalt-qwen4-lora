@@ -42,6 +42,14 @@ Run against a live engine, e.g.:
 .venv/bin/python batch_lora_gate.py batch_main /path/to/solo_ref.json
 ```
 
+## Disk-cache probe — `item1_disk_probe.py`
+
+A companion to the gate client (same directory; it imports `batch_lora_gate` for the HTTP helpers). It validates the generation-tagged **disk** conversation cache end-to-end on a live engine: the spill on idle-park, the read-back after a restart, the generation filter (a different generation's records are never restored), and `erase_generation` on unload. Run one phase at a time (`a`/`b`/`c`/`d`); the orchestrator interleaves engine restarts and log/store-dir checks between them. Phase `a` waits out the idle-park grace (`kParkAfterBusy` = 15 s) so a lone conversation parks → disk before the graceful stop — an active, never-parked conversation is not spilled.
+
+```sh
+.venv/bin/python item1_disk_probe.py a   # then graceful-stop the engine; check the store dir
+```
+
 ## Configuration (env overrides)
 
 The scripts default to the reference box; override via environment to run elsewhere:
@@ -59,7 +67,6 @@ The scripts default to the reference box; override via environment to run elsewh
 
 ## Prerequisites
 
-- A built `bin/basalt` from the repo root (the scripts `cd` to their own directory, so run
-  them from a checkout where `bin/basalt` resolves, or adjust the path).
+- A built `bin/basalt` from the repo root. The launch scripts resolve it from their own location — the tracked scripts live in `deploy/` (so they look one level up to the repo root), while a root-level copy uses that copy's directory — so they run in place from `deploy/` or from a root copy alike.
 - ~16 GiB free VRAM and a quiet GPU (valid throughput numbers need no co-tenant load).
 - The adapter directory to contain the PEFT adapters named in `LORA_ADAPTER`/`LORA_ADAPTER_B`.

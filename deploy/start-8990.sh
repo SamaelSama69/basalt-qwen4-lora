@@ -4,7 +4,11 @@
 # spec0 = Phase 4 like-for-like vs the 139.8 tok/s baseline; spec8 = vs 257.3 tok/s.
 # PREREQ: ~15 GiB free VRAM and a QUIET GPU (valid tok/s needs no co-tenant load).
 set -euo pipefail
-cd "$(dirname "$0")"
+# bin/basalt lives at the repo root; these launch scripts are tracked in deploy/ (one level
+# down) and also run from a root-level copy - resolve whichever directory holds the binary.
+HERE="$(cd "$(dirname "$0")" && pwd)"
+[ -x "$HERE/bin/basalt" ] || HERE="$(dirname "$HERE")"
+cd "$HERE"
 MODE="${1:-spec0}"
 # Machine-specific paths (override via env; defaults target the reference box).
 PACK="${BASALT_PACK:-/home/server/Documents/Sham/basalt/models/Qwen4-35B-A3B-NVFP4.basalt}"

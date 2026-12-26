@@ -136,7 +136,15 @@ def main():
         eng = Engine([engine, "--model", model, "--serve", "--max-running", "4", "--lora-root", str(bank),
                       "--prompt-cache", "4", "--prompt-cache-root", "2048", "--conversation-cache-mib", "0",
                       "--turn-token", "9", "--max-context", "8192",
-                      "--spec", "0", "--no-prompt-skip", "--diag-tier-frozen", "--reproducible", *extra], log)
+                      # Two flags inherited from the deepseek pattern are invalid for qwen4 and were
+                      # dropped after box diagnosis (each exits 2 before READY):
+                      #   --no-prompt-skip: prompt-skip tiers are deepseek41-only; qwen4exp's flag
+                      #     table has no row ("unknown argument").
+                      #   --diag-tier-frozen: qwen4exp's resolve_model_options rejects every
+                      #     diag-tier-* flag -- its expert cache sets a total slot count, not
+                      #     per-layer limits (src/models/qwen4exp/cli/options.cpp:33-39).
+                      # Determinism here rides on --reproducible (fixed costs) + greedy + fixed LCG weights.
+                      "--spec", "0", "--reproducible", *extra], log)
         try:
             eng.send("LORA LOAD 1 A")
             assert eng.read() == "LORA OK 1"

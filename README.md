@@ -11,7 +11,7 @@
 | **Model** | Qwen4-35B-A3B, NVFP4 `.basalt` pack (format v2, ~33 GiB) |
 | **Adapter** | [`harness-hub/Qwen4-35B-A3B-opencode-adapted`](https://huggingface.co/harness-hub/Qwen4-35B-A3B-opencode-adapted) (Apache-2.0) |
 | **Target GPU** | NVIDIA RTX PRO 6000 Blackwell Workstation (sm_120, 97,887 MiB) |
-| **Last updated** | 2026-12-26 (Phase 3b: real-engine gate started — 2 live-found bugs fixed, greedy fixtures + adapter pass landed; batch-4 tests 2a–2g running) |
+| **Last updated** | 2026-12-26 (item-1 real-engine gate on 8991: battery partial PASS — 2a/2b/2d green, **2c found a deterministic engine crash, fix in progress**; gate-tool metrics-port bug fixed `3911bbdc2`) |
 
 ---
 
@@ -98,7 +98,7 @@ HF-reported gains (evaluated under OpenCode 2.2.7, temp 1.0, 256K context, web t
 - [x] **Phase 4 — rebuild merged engine** + re-validate — **DONE 2026-12-24**: gate PASSED (host + server-side suites; perf spec-0 overhead ≈0, merged +16% vs fork baseline; spec-8 parity vs 257.3 within noise; reload cycle + QA-HTTP + prefix-reuse parity confirmed; two findings documented with fork-control evidence). Full 414-test ctest sweep: **406 passed, 6 skipped (multi-GPU), 1 failed — `prefill_native_bf16_test`: environmental/upstream-native, NOT a merge regression** (merged `gemm.cu` + the test are byte-identical to upstream; the fork never touched either; failure = `cublasLtMatmul: cuBLAS status 15` NOT_SUPPORTED on this box's CUDA 13.1/driver/GPU combination; the test never ran here before — baseline was BUILD_TESTING=OFF). **Folded to `main` with user sign-off.**
 - [x] **Phase 5 — use-case wiring:** **DONE 2026-12-26** — port 8990 batch engine (`start-8990-prod.sh`, 64 slots × 262144 ctx, checkpoint pool 8192 MiB) alongside official Basalt 8989; OpenCode provider `qwen-basalt-lora` (per-request `lora` body key, no api-key, LAN-only); ufw 8990 opened; **E2E PASS** (`opencode run` → `LORA-OK`). KV memory plan re-cut for `--max-running 64` (elastic ceiling ~1.95M tok).
 - [ ] **Phase 6 — docs & review:** README kept current (living, same-session rule); architecture review + final summary pending
-- [ ] **Post-fold future work (`feat/batch-lora-future`):** four enhancements, risk-ordered, each re-gated (2a–2g) before fold — **item 1** (generation-aware disk conversation cache: per-record adapter-generation tag, wire format 2→3, disk tier re-enabled under runtime LoRA) implemented + CPU-validated (`762478910`), real-engine gate pending GPU availability; items 2–4 (generation-aware PMATCH, cross-slot prefix sharing, DFlash2 batch LoRA) queued
+- [ ] **Post-fold future work (`feat/batch-lora-future`):** four enhancements, risk-ordered, each re-gated (2a–2g) before fold — **item 1** (generation-aware disk conversation cache: per-record adapter-generation tag, wire format 2→3, disk tier re-enabled under runtime LoRA) implemented + CPU-validated (`762478910`); **real-engine gate IN PROGRESS on 8991** — 2a/2b/2d PASS, **2c found a deterministic engine crash at the post-switch conversation continuation (item-1 regression; root-cause in progress)**, gate-tool metrics-port bug fixed (`3911bbdc2`); items 2–4 (generation-aware PMATCH, cross-slot prefix sharing, DFlash2 batch LoRA) queued
 
 ## Building from source
 
@@ -277,6 +277,17 @@ The real-engine gate's first launches exposed two gates the unit/fake suites str
   - **2g realized slot count**: `--max-running 4` → `slots 4 × up to 262144 ctx, others queue`, `batch_slots_granted=4` (graceful degradation under budget not exercised - the box has 66 GiB free).
   - **Solo reproducibility**: the 4 solo refs (keyed + keyless base) are byte-identical across two runs of the current binary.
   - Note: the gate scripts (`Z:\.slim\deepwork\phase5-gate.py`, `start-8990-batch.sh`) live with the deepwork docs; `--spec 8` was launched to exercise the auto-off path live (the engine normalizes to one-token windows).
+
+### 2026-12-26 - Item 1 real-engine gate (port 8991): battery partial PASS; 2c found a deterministic engine crash (item-1 regression, fix in progress)
+
+Launch A = `start-8990-batch.sh spec0 4 int8 0` with `BASALT_PORT=8991` (default config, disk tier off; prod 8990 and official 8989 untouched; user's session moved to 8989, gate proceed signaled).
+
+- **2a/2b batch_main PASS**: 5 concurrent keyed requests (4 slots, mixed lengths) token-exact vs in-batch sequential on all four prompts, duplicate identical, `X-LoRA-Generation: 1` throughout, keyless-while-selected refused 400 with the policy-1 message.
+- **2d busy_probe PASS**: loading a different adapter mid-generation refused 400 (`engine is asleep or busy`), unloading the pinned adapter refused 409 (`model_busy`), both long generations identical, load + unload succeed once drained (generation 3).
+- **2c switch_probe FAIL — deterministic engine crash**: GEN2-T2 (the first conversation continuation after unload → load-second-adapter) kills the engine — `zeroing slot N's state: an illegal memory access was encountered` (surfaced at `slots.cpp:167` `Engine::zero_slot`; slot 3 on run 1, slot 1 on the re-run → path-dependent, not slot-specific). The engine exits code 1; the Python server auto-restarts it on the next request, so GEN2-T2-REPEAT sees 503 during the restart window. Everything before the switch passes: GEN1 turns all 200 (T2-REPEAT **warm** — the item-1 stamping fix behaves as predicted vs Phase 5's cold), keyless-after-unload serves base, stale-key refused 400. The pre-item-1 build passed this exact probe (Phase 5), so this is an item-1 regression; root-cause investigation running (read-only explorer), fix → unit test → rebuild → full re-gate before fold.
+- **Gate-tool bug found + fixed (`3911bbdc2`)**: `cmd_probe` hardcoded `http://127.0.0.1:8990/metrics` — the 2g METRIC leg was reading the **prod** engine regardless of `BASALT_BASE` (and prod's request history leaked into gate output). Now derived from `BASALT_BASE`; synced to box. The battery's chat/load results are unaffected (they all use `BASALT_BASE`). 2e/2g need a clean re-run after the fix anyway.
+- **Log-sharing note**: `/home/server/.cache/basalt/<hash>/engine.log` is shared by all three engines on the box (same cache-dir hash) — attribute lines by slot count when reading crash context (gate engine = 4 slots, prod = 64).
+- **Prod tuning finding** (from the misrouted METRIC read, which was prod's): the user's OpenCode session shows `pp=87930/0c` — zero prefix reuse on huge-context turns. Cause: conversation cache off by default (`--conversation-cache-mib 0`) + cross-slot sharing off in batch v1 + (on the pre-item-1 binary) gen-0-stamped LoRA parks never match anyway. **Tuning plan** (rides the fixed item-1 binary, after the gate is green): restart 8990 with a RAM conversation-cache budget (int8 KV ≈ 13 KB/token → a 200k-token park ≈ 2.4 GB; box has ~41 GiB RAM available); disk tier only after the item-1 disk pass (launch C) gates it. No prod restart on the crashing binary; no tuning on the old binary (the cache would be placebo under LoRA there).
 
 ### Pending (to be filled in)
 - [x] Baseline build completion + `bin/basalt` + `.venv` verification — DONE (above)

@@ -81,7 +81,7 @@
 "  --no-prompt-skip     a model that stops far prompt rows short runs them through every layer: slower\n"
 "                       reads, the same math from the last prompt token on, another batch shape's rounding\n"
 "  --lora-root DIR      --serve: trusted absolute directory of local PEFT adapters for Qwen4-35B-A3B.\n"
-"                       One adapter generation across all running slots; keyless text is refused while one is selected and switches happen only on a drained engine. Memory prefixes isolated by load, disk off. Solo keeps its spec configuration; multi-slot batch runs --spec 0.\n"
+"                       One adapter generation across all running slots; keyless text is refused while one is selected and switches happen only on a drained engine. Memory prefixes isolated by load; disk conversation caching is opt-in (--conversation-cache-disk-mib) and generation-tagged. Solo keeps its spec configuration; multi-slot batch runs --spec 0.\n"
 "                       Draft reuse: name --drafter mtp or dflash2 and set --prompt-cache N above 0\n"
 "  --lora-vram-mib N    --lora-root: reserve N MiB for ordinary LoRA factors (1-105, default 105).\n"
 "                       Descriptors and scratch are extra. Does not limit routed host factors.\n"

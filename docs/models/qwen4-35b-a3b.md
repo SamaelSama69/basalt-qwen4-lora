@@ -312,8 +312,10 @@ adapter workspace is reserved before sizing the expert cache.
 In LoRA mode, a prompt can reuse in-memory KV and DeltaNet state only from the same
 loaded adapter generation, or from the base model for a base request. Changing an
 adapter's files and reloading its name does not restore its previous state. A cache
-miss, including after eviction, reads the prompt again. Disk conversation caching
-is disabled. Direct decoding (`--spec 0` or `--spec 1`) uses the normal prompt-cache
+miss, including after eviction, reads the prompt again. Disk conversation caching is opt-in
+(`--conversation-cache-disk-mib`) and generation-aware: records carry the adapter generation they were computed
+under, are restored only for that generation, and are reclaimed when it is unloaded. Direct decoding
+(`--spec 0` or `--spec 1`) uses the normal prompt-cache
 default. Set `--prompt-cache 0` for the cold control and use the
 [two-turn probe](qwen4-lora-prefix.md) to check reuse. Speculative reuse requires
 explicit `--drafter mtp` or `--drafter dflash2` and a positive `--prompt-cache N`.

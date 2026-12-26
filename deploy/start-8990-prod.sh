@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # start-8990-prod.sh - Phase 6 production batch-LoRA engine on port 8990 (box 192.168.10.3)
-# User decisions 2026-12-26: 64 slots, no api-key (LAN-only), kv int8, spec auto-off.
+# User decisions 2026-12-26: 64 slots, no api-key (LAN-only), kv int8.
+# Spec: was auto-off (Phase 5); FLIPPED to --drafter dflash2 --spec 8 by user decision later the
+# same day ("flip it and test again") after the speed test showed 8989's default drafting at
+# 1.74x prod spec-0 (589.6 vs 338.7 t/s single-stream) and item-4 made DFlash2 batch-LoRA
+# capable.  The explicit --prompt-cache 6 is the warm-drafter gate's requirement
+# (program/cli/arguments.cpp:383-390: a named drafter AND an explicit prompt-cache).
 # Context: 262144/slot originally; raised to the pack's native 1048576 by user decision later the
 # same day ("give 8990 the full context") - BASALT_CTX overrides.  The KV system is elastic: the
 # per-slot cap is logical, total allocation stays bounded by free VRAM (the elastic ceiling).
@@ -33,7 +38,7 @@ nohup bin/basalt serve "$PACK" \
     --alias Qwen4-35B-A3B-AWQ-W4A16 \
     --host 0.0.0.0 --port 8990 \
     --max-running "$SLOTS" --max-context "$CTX" \
-    --kv "$KV" --spec 0 \
+    --kv "$KV" --spec 8 --drafter dflash2 --prompt-cache 6 \
     --lora-root "$ADAPTERS" \
     --lora-vram-mib 48 \
     --ple-io direct --ram-reserve-mib 4096 \

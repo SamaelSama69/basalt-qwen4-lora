@@ -50,6 +50,18 @@ captured output, nothing fabricated.
 > **8/8 concurrent keyed-LoRA requests → HTTP 200 in 7.15 s wall** (fully parallel; serial would be
 > ≈ 53 s). Keyed request returns `LORA-OK` with `X-LoRA-Generation: 1`.
 
+## Verified
+
+Real output from the test suite and the running engine — styled for legibility, nothing fabricated.
+
+<p align="center">
+  <img alt="Verification gate: 200 pytest passed, 26/26 ctest, real-engine batch battery all pass and token-exact" src="assets/readme-validation.png" width="620">
+</p>
+
+<p align="center">
+  <img alt="Engine snapshot: 64 batch slots, int8 KV, 262144 context, 12 GiB conversation cache, qwen4-opencode adapter" src="assets/readme-metrics.png" width="560">
+</p>
+
 ## Highlights
 
 - **Runtime LoRA on Blackwell** — hot-swappable PEFT adapters for Qwen4-35B-A3B on the Basalt

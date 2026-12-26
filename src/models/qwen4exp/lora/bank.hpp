@@ -9,6 +9,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace basalt::models::qwen4exp::lora {
 
@@ -23,6 +24,15 @@ public:
     bool load(std::uint64_t generation, const std::string& dir, std::string& err);
     bool unload(std::uint64_t generation, std::string& err);
     bool select(std::uint64_t generation, std::string& err);
+    // Item 5 multi-select: the ACTIVE set - the generations the engine may publish to a window.
+    // activate() is idempotent (ordinary factors are resident from load; a routed generation binds
+    // here - the mapped host window is single, so at most one routed generation is active).
+    // deactivate() frees the generation's device state (the engine publishes another first).
+    // The legacy single-select API (select/selected/unload) is unchanged.
+    bool activate(std::uint64_t generation, std::string& err);
+    bool deactivate(std::uint64_t generation, std::string& err);
+    bool is_active(std::uint64_t generation) const;
+    const std::vector<std::uint64_t>& active_set() const { return active_; }
     /// The generation currently bound engine-wide (0 = base). Request binds validate against this under
     /// single-active-generation batch mode: a same-generation select is a no-op (safe mid-batch), any
     /// other transition rewrites the shared descriptor arena and must not race an in-flight replay.
@@ -49,6 +59,7 @@ private:
         bool routed;
     };
     std::map<std::uint64_t, Entry> entries_;
+    std::vector<std::uint64_t> active_;   // item 5: the generations the engine may publish (ordered)
     std::size_t host_bytes_ = 0;
     std::size_t routed_count_ = 0;
     bool allow_routed_ = false;

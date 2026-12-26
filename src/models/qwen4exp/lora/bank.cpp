@@ -110,6 +110,16 @@ bool Bank::load(std::uint64_t generation, const std::string& dir, std::string& e
         entries_.emplace(generation, Entry{std::move(adapter), ordinary + routed, routed != 0});
         host_bytes_ += ordinary + routed;
         if (routed) ++routed_count_;
+        // Item 5: ordinary factors are co-resident from load (their own arena, uploaded once); a routed
+        // generation binds at activate (the mapped host window is single - at most one routed active).
+        if (!routed && !device_.bind_gen(generation, &entries_.at(generation).adapter, err)) {
+            entries_.erase(generation);
+            host_bytes_ -= ordinary + routed;
+            if (routed_count_) --routed_count_;
+            std::string ignored;
+            if (!routed_count_) (void) device_.release_routed(ignored);
+            return false;
+        }
     } catch (const std::exception& e) {
         std::string ignored;
         if (!routed_count_) (void) device_.release_routed(ignored);
@@ -132,12 +142,51 @@ bool Bank::unload(std::uint64_t generation, std::string& err) {
         err = "cannot unload a bound LoRA generation";
         return false;
     }
+    if (is_active(generation)) {
+        err = "cannot unload an active LoRA generation";
+        return false;
+    }
     if (it->second.routed) {
         if (routed_count_ == 1 && !device_.release_routed(err)) return false;
         --routed_count_;
     }
     host_bytes_ -= it->second.bytes;
     entries_.erase(it);
+    // Item 5: free the generation's device arena + table (a routed generation that never activated
+    // was never bind_gen'd; unload_gen on an unknown generation is a no-op).
+    if (!device_.unload_gen(generation, err)) return false;
+    return true;
+}
+
+bool Bank::is_active(std::uint64_t generation) const {
+    for (std::uint64_t g : active_) if (g == generation) return true;
+    return false;
+}
+
+bool Bank::activate(std::uint64_t generation, std::string& err) {
+    const auto it = entries_.find(generation);
+    if (it == entries_.end()) {
+        err = "LoRA generation is not loaded";
+        return false;
+    }
+    if (it->second.routed) {
+        // v1: at most one routed generation active at a time (the mapped host window is single).
+        for (std::uint64_t other : active_)
+            if (other != generation && entries_.count(other) && entries_.at(other).routed) {
+                err = "routed LoRA adapters are one at a time (generation " + std::to_string(other) + " is active)";
+                return false;
+            }
+    }
+    if (!device_.bind_gen(generation, &it->second.adapter, err)) return false;
+    if (!is_active(generation)) active_.push_back(generation);
+    return true;
+}
+
+bool Bank::deactivate(std::uint64_t generation, std::string& err) {
+    const auto it = std::find(active_.begin(), active_.end(), generation);
+    if (it == active_.end()) return true;   // idempotent
+    if (!device_.unload_gen(generation, err)) return false;   // refuses while published: publish another first
+    active_.erase(it);
     return true;
 }
 

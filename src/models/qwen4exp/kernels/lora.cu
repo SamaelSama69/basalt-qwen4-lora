@@ -340,10 +340,7 @@ bool Device::bind_gen(uint64_t gen, const Adapter* adapter, std::string& err) {
         return false;
     }
     DeviceGeneration* g = get_gen(gen);
-    if (g->ready) {
-        err = "Qwen4 LoRA: generation " + std::to_string(gen) + " is already bound";
-        return false;
-    }
+    if (g->ready) return true;   // idempotent: the bank activates a loaded generation repeatedly by design
     if (adapter->projections.empty() || bytes(*adapter) > capacity_) {
         err = "Qwen4 LoRA: empty adapter or adapter exceeds the per-generation reserve";
         return false;

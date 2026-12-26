@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <stdexcept>
 #include <string>
 
@@ -20,8 +21,9 @@ using namespace basalt::models::qwen4exp::lora;
 namespace cpu = basalt::kernels::cpu;
 
 bool refuse_map = false, mapped = false, pin_limit = false;
-int failed_uploads = 0, binds = 0;
+int failed_uploads = 0, binds = 0, gen_binds = 0;
 const Adapter* bound = nullptr;
+std::map<std::uint64_t, const Adapter*> gen_bound;   // item 5: the mock's co-resident generations
 
 void require(bool ok, const std::string& msg) {
     if (!ok) throw std::runtime_error(msg);
@@ -138,6 +140,38 @@ void test(const std::string& ordinary, const std::string& first, const std::stri
             err.find("--no-pool") != std::string::npos, "routed generation without expert pool");
 }
 
+// Item 5 slice 2: the multi-select bank - ordinary factors co-resident from load, routed lazy at
+// activate, one routed generation at a time (the mapped window is single), the active set gates
+// unload, deactivate frees.  Legacy select/selected semantics are pinned by test()/test_budget().
+void test_multi() {
+    Fixtures f;
+    const auto ordinary = f.write(false);
+    const auto routed = f.write(true);
+    layout(GGML_TYPE_NVFP4);
+    basalt::core::ModelGeometry g;
+    std::string err;
+    Bank b;
+    require(b.init(g, err, true, 8), "multi-init");
+    gen_binds = 0;
+    gen_bound.clear();
+    // Ordinary: bound at load (co-resident arena), NOT active until admitted.
+    require(b.load(1, ordinary, err), "multi ordinary load");
+    require(gen_binds == 1 && !b.is_active(1), "ordinary factors bind at load, not active");
+    require(b.activate(1, err) && b.activate(1, err) && gen_binds == 1, "activate is idempotent");
+    require(b.is_active(1) && b.active_set().size() == 1, "active set holds the generation");
+    require(!b.unload(1, err) && err.find("active") != std::string::npos, "active generation must not unload");
+    require(b.deactivate(1, err) && !b.is_active(1), "deactivate leaves the set");
+    require(b.unload(1, err), "deactivated generation unloads");
+    // Routed: lazy bind at activate; one routed generation active at a time.
+    require(b.load(2, routed, err) && gen_binds == 1, "routed factors bind lazily, not at load");
+    require(b.activate(2, err) && gen_binds == 2, "routed activate binds");
+    require(b.load(3, routed, err), "second routed load (loaded, not yet active)");
+    require(!b.activate(3, err) && err.find("one at a time") != std::string::npos, "second routed active refused");
+    require(b.deactivate(2, err) && b.activate(3, err), "routed handover");
+    require(b.deactivate(3, err) && b.unload(2, err) && b.unload(3, err), "routed teardown");
+    std::puts("lora bank multi-select: load-time ordinary bind, lazy routed, one-routed policy OK (mock CUDA)");
+}
+
 void test_budget() {
     Fixtures f;
     const auto small = f.write(false);
@@ -219,6 +253,18 @@ bool Device::bind(const Adapter* a, std::string& err) {
     bound = a;
     return true;
 }
+// Item 5 mock: the co-resident generation arenas (idempotent, as the real Device is).
+bool Device::bind_gen(std::uint64_t gen, const Adapter* a, std::string&) {
+    if (gen_bound.count(gen)) return true;
+    ++gen_binds;
+    gen_bound[gen] = a;
+    return true;
+}
+bool Device::unload_gen(std::uint64_t gen, std::string&) {
+    gen_bound.erase(gen);
+    return true;
+}
+bool Device::has_gen(std::uint64_t gen) const { return gen_bound.count(gen) != 0; }
 }  // namespace basalt::models::qwen4exp::lora
 
 int main(int argc, char** argv) {
@@ -235,6 +281,7 @@ int main(int argc, char** argv) {
             test(f.write(false), routed, routed);
         }
         test_budget();
+        test_multi();
         std::puts("LoRA bank: PEFT, arena admission, mapped lifetime and rollback OK (mock CUDA)");
         return 0;
     } catch (const std::exception& e) {

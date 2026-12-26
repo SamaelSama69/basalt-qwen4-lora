@@ -147,6 +147,64 @@ int main() {
               "long_src stays backed with zero shared bytes after reused_dst unmaps");
     }
 
+    // The item-3 boundary: a 2049-cell prefix - one cell past 512 whole pages of the 4-cell QSA page -
+    // shares exactly the whole pages' granule-truncated bytes per part; the extra cell lives in page 512,
+    // which is never shared.  Pins the floor arithmetic (prefix_cells % page_cells != 0) the cross-slot
+    // reuse runs on, and that the boundary page stays writable without COW.
+    {
+        constexpr int64_t kBoundaryCells = 2049;
+        const int64_t whole = kBoundaryCells / kPageCells;   // 512
+        KvArena bsrc, bdst;
+        check(bsrc.open(page_bytes, kPages, kPageCells, err, tail_bytes), "open boundary src");
+        check(bdst.open(page_bytes, kPages, kPageCells, err, tail_bytes), "open boundary dst");
+        bsrc.set_extent_cells(4096);
+        bdst.set_extent_cells(4096);
+        check(bsrc.map(4096, err), "map boundary src");
+        for (size_t i = 0; i < page_bytes.size(); ++i) {
+            const uint64_t bytes = (whole + 1) * page_bytes[i];
+            std::vector<uint8_t> host((size_t) bytes);
+            for (uint64_t p = 0; p <= (uint64_t) whole; ++p)
+                for (uint64_t off = 0; off < page_bytes[i]; ++off)
+                    host[(size_t) (p * page_bytes[i] + off)] = byte_for(p + i, off);
+            check(cudaMemcpy(bsrc.array(i), host.data(), host.size(), cudaMemcpyHostToDevice) == cudaSuccess,
+                  "seed boundary source pages 0..512");
+        }
+        uint64_t expected_boundary = 0;
+        for (size_t i = 0; i < page_bytes.size(); ++i)
+            expected_boundary += (whole * page_bytes[i]) / gran * gran;
+        const uint64_t boundary_shared = bdst.share_prefix_from(bsrc, kBoundaryCells, err);
+        check(boundary_shared == expected_boundary && err.empty(), "2049-cell prefix shares whole pages only");
+        check(bdst.map(4096, err), "map boundary tail on dst");
+        check(!bdst.needs_privatize(kBoundaryCells), "the boundary cell's page was never shared");
+        check(bdst.privatize_bytes(kBoundaryCells) == 0, "no COW allocation for the boundary cell");
+        // Write the boundary page's first cell: ordinary writable memory, and the source keeps its bytes.
+        for (size_t i = 0; i < page_bytes.size(); ++i) {
+            const uint64_t page_off = (uint64_t) whole * page_bytes[i];
+            const size_t cell_bytes = (size_t) (page_bytes[i] / kPageCells);
+            std::vector<uint8_t> patch(cell_bytes, (uint8_t) (0xc0 + i));
+            check(cudaMemcpy(bdst.array(i) + page_off, patch.data(), patch.size(), cudaMemcpyHostToDevice) == cudaSuccess,
+                  "boundary page is writable without COW");
+            std::vector<uint8_t> got((size_t) page_bytes[i]);
+            check(cudaMemcpy(got.data(), bdst.array(i) + page_off, got.size(), cudaMemcpyDeviceToHost) == cudaSuccess,
+                  "read back the boundary page");
+            // The boundary page was never shared and never seeded on the destination: its first cell takes
+            // the patch, the rest is fresh (zero) private backing.
+            bool patch_ok = true, fresh_ok = true;
+            for (size_t j = 0; j < (size_t) page_bytes[i]; ++j) {
+                if (j < cell_bytes) { if (got[j] != patch[j]) patch_ok = false; }
+                else if (got[j] != 0) fresh_ok = false;
+            }
+            check(patch_ok, "the boundary page patch landed");
+            check(fresh_ok, "the rest of the boundary page is fresh zero backing");
+            std::vector<uint8_t> src_got((size_t) page_bytes[i]);
+            check(cudaMemcpy(src_got.data(), bsrc.array(i) + page_off, src_got.size(), cudaMemcpyDeviceToHost) == cudaSuccess,
+                  "read back the boundary page from src");
+            std::vector<uint8_t> src_expected((size_t) page_bytes[i]);
+            for (uint64_t j = 0; j < page_bytes[i]; ++j) src_expected[(size_t) j] = byte_for((uint64_t) whole + i, j);
+            check(src_got == src_expected, "source boundary page untouched by the destination write");
+        }
+    }
+
     check(cudaGetLastError() == cudaSuccess, "no sticky CUDA error");
     std::printf(fails == 0 ? "kv_arena_cow_test: ok\n" : "kv_arena_cow_test: %d failures\n", fails);
     return fails == 0 ? 0 : 1;

@@ -461,6 +461,15 @@ bool conversation_kv_copy(const QsaState& from, const QsaState& to, const ModelG
         size_t page = 0, from_stride = 0, to_stride = 0;
         page_span(from, a, sizes[i], i, page, from_stride);
         page_span(to, b, sizes[i], i, page, to_stride);
+        // The pooled part's bytes cross a VMM granule boundary on the reference layout (3 MiB of rows against
+        // 2 MiB granules), and the shared-prefix skip below is what plugs that: a shared granule can end
+        // mid-row, so only that row's unshared remainder copies.  That arithmetic is only sound when the part
+        // tiles by whole rows exactly - page_span derives page by integer division, so a layout that stops
+        // tiling would silently drop the trailing bytes instead of failing here.
+        if (page > 0 && sizes[i] % page != 0) {
+            error = "conversation snapshot copy: a K/V part does not tile by whole rows";
+            return false;
+        }
         // Skip bytes already backed by identical COW-shared physical granules (which are mapped read-only).
         uint64_t shared = 0, ptr_off = 0;
         if (from.kv_group != nullptr && to.kv_group != nullptr)

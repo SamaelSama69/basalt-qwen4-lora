@@ -372,9 +372,12 @@ std::optional<int> parse_options(int argc, char** argv, CommonOptions& o, const 
         return 2;
     }
     if (!o.lora_root.empty()) {
-        if ((!o.serve && !o.gpu_plan) || o.max_running > 1 || o.batch > 1 ||
+        // Single-active-generation batch mode (Phase 5): --max-running > 1 is allowed - every slot shares the
+        // one selected generation (keyless text refused while selected; switches only when drained). The
+        // previous max_running/batch <= 1 refusal was the solo-only era's startup gate.
+        if ((!o.serve && !o.gpu_plan) ||
             !basalt::program::serve::runtime_lora::canonical_root(o.lora_root)) {
-            basalt::log::error("basalt", "--lora-root needs --serve, one running request and an absolute directory");
+            basalt::log::error("basalt", "--lora-root needs --serve and an absolute directory");
             return 2;
         }
         // Generation keys are local to this process. Never open a persistent tier, even for base.

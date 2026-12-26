@@ -171,6 +171,10 @@ bool host_pin_budget(uint64_t& limit, std::string& why) {
 }  // namespace basalt::core
 
 namespace basalt::models::qwen4exp::lora {
+// The mock Device below replaces lora.cu entirely (this test does not link it): the generation
+// holder only needs to be COMPLETE for the defaulted destructor - the mock never allocates one.
+struct DeviceGeneration { uint64_t gen = 0; };
+Device::Device() = default;
 Device::~Device() = default;
 bool Device::init(core::ModelGeometry&, std::string&, size_t reserve) {
     capacity_ = reserve ? reserve : max_bytes();

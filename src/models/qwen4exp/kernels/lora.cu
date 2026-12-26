@@ -112,6 +112,38 @@ __global__ void expand_kernel(const Slot* slot, const float* z, Y* y, int out) {
 }
 }  // namespace
 
+// One co-resident adapter's factor arena + descriptor table (item 5).  The arena holds the ordinary
+// factors at distinct offsets; routed factors use the shared mapped window (v1: one routed generation
+// at a time - bank policy).  table_dev is the publish source; the published table in slots_ is what
+// captured graphs read at replay (lora.hpp: "graphs keep a stable device descriptor").
+struct DeviceGeneration {
+    uint64_t gen = 0;
+    float* arena = nullptr;
+    Descriptors table{};
+    RoutedTable routed_host{};
+    Descriptors* table_dev = nullptr;
+    bool ready = false;
+};
+
+DeviceGeneration* Device::find_gen(uint64_t gen) {
+    for (auto& g : gens_) if (g->gen == gen) return g.get();
+    return nullptr;
+}
+
+DeviceGeneration* Device::get_gen(uint64_t gen) {
+    if (auto* g = find_gen(gen)) return g;
+    gens_.push_back(std::make_unique<DeviceGeneration>());
+    gens_.back()->gen = gen;
+    return gens_.back().get();
+}
+
+bool Device::has_gen(uint64_t gen) const {
+    for (const auto& g : gens_) if (g->gen == gen) return true;
+    return false;
+}
+
+Device::Device() = default;
+
 size_t Device::bytes(const Adapter& adapter) {
     size_t n = 0;
     for (const auto& p : adapter.projections)
@@ -139,6 +171,12 @@ size_t Device::overhead() {
 }
 
 Device::~Device() {
+    for (auto& g : gens_) {
+        if (g->arena) cudaFree(g->arena);
+        if (g->table_dev) cudaFree(g->table_dev);
+    }
+    gens_.clear();
+    if (base_dev_) cudaFree(base_dev_);
     if (slots_) cudaFree(slots_);
     if (mapped_host_) cudaFreeHost(mapped_host_);
 }
@@ -200,7 +238,10 @@ bool Device::init(core::ModelGeometry& g, std::string& err, size_t reserve_bytes
     if (!check(cudaGetDevice(&device_), "device", err) ||
         !check(cudaMalloc(&slots_, overhead() + capacity_), "reserve", err) ||
         // Commit the entire arena before the expert cache reads free VRAM, even on a demand-paged device.
-        !check(cudaMemset(slots_, 0, overhead() + capacity_), "initialize reserve", err) || !bind(nullptr, err))
+        !check(cudaMemset(slots_, 0, overhead() + capacity_), "initialize reserve", err) ||
+        // The base table's device copy (publish(0) source for generation-less groups, item 5).
+        !check(cudaMalloc(&base_dev_, sizeof(Descriptors)), "reserve base table", err) ||
+        !check(cudaMemset(base_dev_, 0, sizeof(Descriptors)), "zero base table", err) || !bind(nullptr, err))
         return false;
     g.lora = this;
     return true;
@@ -282,6 +323,133 @@ bool Device::bind(const Adapter* adapter, std::string& err) {
     for (int i = 0; i < kSlots; ++i) ranks_[i] = table.ordinary[i].rank;
     routed_host_ = host;
     ready_ = true;
+    return true;
+}
+
+// ---- multi-generation serving (item 5): co-resident arenas + per-generation tables + stream-ordered publish.
+
+bool Device::bind_gen(uint64_t gen, const Adapter* adapter, std::string& err) {
+    int current = -1;
+    if (!check(cudaGetDevice(&current), "device", err)) return false;
+    if (!slots_ || current != device_) {
+        err = "Qwen4 LoRA: binding a generation on the wrong device or before initialization";
+        return false;
+    }
+    if (!adapter || gen == 0) {
+        err = "Qwen4 LoRA: bind_gen needs a generation and an adapter (publish(0) selects the base)";
+        return false;
+    }
+    DeviceGeneration* g = get_gen(gen);
+    if (g->ready) {
+        err = "Qwen4 LoRA: generation " + std::to_string(gen) + " is already bound";
+        return false;
+    }
+    if (adapter->projections.empty() || bytes(*adapter) > capacity_) {
+        err = "Qwen4 LoRA: empty adapter or adapter exceeds the per-generation reserve";
+        return false;
+    }
+    const size_t routed = routed_bytes(*adapter);
+    if (routed > kRoutedBytes) {
+        err = "Qwen4 LoRA: expert factors exceed the mapped host window";
+        return false;
+    }
+    if (!g->arena && !check(cudaMalloc(&g->arena, capacity_), "reserve generation arena", err)) return false;
+    Descriptors table{};
+    RoutedTable host{};
+    float* at = g->arena;
+    for (const auto& p : adapter->projections) {
+        if (p.target == Target::ExpertDown) {
+            if (p.layer < 0 || p.layer >= kLayers || table.routed[p.layer].rank ||
+                p.rank < 1 || p.rank > kRank || !(p.scale > 0) || !std::isfinite(p.scale) ||
+                p.in != kA3b.ff || p.out != kHidden ||
+                p.a.size() != (size_t) RoutedTable::experts * p.rank * p.in ||
+                p.b.size() != (size_t) RoutedTable::experts * p.rank * p.out) {
+                err = "Qwen4 LoRA: invalid or duplicate routed projection on layer " + std::to_string(p.layer);
+                return false;
+            }
+            table.routed[p.layer].rank = p.rank;
+            continue;
+        }
+        const int i = slot_of(p.layer, p.target);
+        if (i < 0 || table.ordinary[i].rank || p.rank < 1 || p.rank > kRank || !(p.scale > 0) || !std::isfinite(p.scale) ||
+            p.in != inputs(p.target) || p.out != outputs(p.target) ||
+            p.a.size() != (size_t) p.rank * p.in || p.b.size() != (size_t) p.rank * p.out) {
+            err = "Qwen4 LoRA: invalid or duplicate projection on layer " + std::to_string(p.layer);
+            return false;
+        }
+        table.ordinary[i] = {at, at + p.a.size(), p.scale, p.rank};
+        at += p.a.size() + p.b.size();
+    }
+    // Routed factors live in the single mapped host window (v1: the bank keeps at most one routed
+    // generation; a second one would overwrite this window's contents).
+    bool has_routed = routed > 0;
+    if (has_routed) {
+        if (!reserve_routed(err)) return false;
+        size_t offset = 0;
+        for (const auto& p : adapter->projections) {
+            if (p.target != Target::ExpertDown) continue;
+            float* a = mapped_host_ + offset;
+            float* b = a + p.a.size();
+            std::memcpy(a, p.a.data(), p.a.size() * sizeof(float));
+            transpose_routed_b(p.b.data(), b, p.rank, RoutedTable::experts);
+            host.slots[p.layer] = {a, b, p.scale, p.rank};
+            table.routed[p.layer] = {mapped_device_ + offset, mapped_device_ + offset + p.b.size(), p.scale, p.rank};
+            offset += p.a.size() + p.b.size();
+        }
+    }
+    g->table = table;
+    g->routed_host = host;
+    if (!g->table_dev && !check(cudaMalloc(&g->table_dev, sizeof(Descriptors)), "reserve generation table", err))
+        return false;
+    if (!check(cudaMemcpy(g->table_dev, &table, sizeof(Descriptors), cudaMemcpyHostToDevice),
+                  "upload generation table", err))
+        return false;
+    g->ready = true;
+    return true;
+}
+
+bool Device::publish(uint64_t gen, void* stream, std::string& err) {
+    if (!slots_) {
+        err = "Qwen4 LoRA: publishing before initialization";
+        return false;
+    }
+    if (published_ == gen) return true;   // already published: the no-op the group fast path relies on
+    const void* src = nullptr;
+    DeviceGeneration* g = nullptr;
+    if (gen != 0) {
+        g = find_gen(gen);
+        if (!g || !g->ready) {
+            err = "Qwen4 LoRA: generation " + std::to_string(gen) + " is not bound";
+            return false;
+        }
+        src = g->table_dev;
+    } else {
+        src = base_dev_;
+    }
+    if (!check(cudaMemcpyAsync(slots_, src, sizeof(Descriptors), cudaMemcpyDeviceToDevice,
+                               static_cast<cudaStream_t>(stream)), "publish table", err))
+        return false;
+    // The host-side published state follows the table: eager rank gating (may_add/add) and the routed
+    // accessors read these, so they must describe the generation this publish puts on the stream.
+    for (int i = 0; i < kSlots; ++i) ranks_[i] = g ? g->table.ordinary[i].rank : 0;
+    routed_host_ = g ? g->routed_host : RoutedTable{};
+    published_ = gen;
+    return true;
+}
+
+bool Device::unload_gen(uint64_t gen, std::string& err) {
+    DeviceGeneration* g = find_gen(gen);
+    if (!g) return true;
+    if (published_ == gen) {
+        err = "Qwen4 LoRA: generation " + std::to_string(gen) +
+              " is published - publish another generation (or the base) before unloading it";
+        return false;
+    }
+    if (g->arena) cudaFree(g->arena);
+    if (g->table_dev) cudaFree(g->table_dev);
+    gens_.erase(std::remove_if(gens_.begin(), gens_.end(),
+                                [gen](const std::unique_ptr<DeviceGeneration>& p) { return p->gen == gen; }),
+                gens_.end());
     return true;
 }
 

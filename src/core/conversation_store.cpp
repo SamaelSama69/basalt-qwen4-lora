@@ -278,11 +278,11 @@ void ConversationStore::refresh_locked() {
 
 // ------------------------------------------------------------------------------------------------ matching
 
-void ConversationStore::each_live_ids(bool cvec, const std::function<void(const std::vector<int32_t>&)>& f) const {
+void ConversationStore::each_live_ids(bool cvec, uint64_t generation, const std::function<void(const std::vector<int32_t>&)>& f) const {
     if (!open_) return;
     std::lock_guard<std::mutex> lk(mu_);
     for (const auto& e : entries_)
-        if (e->mine && e->cvec == cvec && e->imgs.empty() && !e->ids.empty()) f(e->ids);
+        if (e->mine && e->adapter_generation == generation && e->cvec == cvec && e->imgs.empty() && !e->ids.empty()) f(e->ids);
 }
 
 ConversationStore::Match ConversationStore::best(const int32_t* prompt, size_t n,

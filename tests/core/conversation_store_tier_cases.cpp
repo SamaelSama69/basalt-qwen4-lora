@@ -542,6 +542,13 @@ void generation_tagging(const std::string& dir, uint64_t id) {
         const auto mg = st.best(pg.data(), pg.size(), {}, true, 5);
         CHECK(mg.tokens == (int64_t) gen_ids.size());
         CHECK(st.best(pg.data(), pg.size(), {}, true, 0).tokens == 0);
+        // each_live_ids(): the respell sources carry the generation too - a gen-5 request is offered only the
+        // gen-5 conversation's live ids, the base request only the base's, and another generation's nothing
+        std::vector<int32_t> offered_base, offered_gen5, offered_none;
+        st.each_live_ids(true, 0, [&](const std::vector<int32_t>& ids) { offered_base = ids; });
+        st.each_live_ids(true, 5, [&](const std::vector<int32_t>& ids) { offered_gen5 = ids; });
+        st.each_live_ids(true, 9, [&](const std::vector<int32_t>& ids) { offered_none = ids; });
+        CHECK(offered_base == base_ids && offered_gen5 == gen_ids && offered_none.empty());
         // a load carries the generation its record is under
         SavedConversation got;
         CHECK(st.load(mb, got, err) && got.adapter_generation == 0 && same_kv(got.kv, base.kv));

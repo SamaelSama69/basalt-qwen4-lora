@@ -665,13 +665,16 @@ public:
         return drop_superseded(ids, images, checkpoints, cvec, /*recycle_limit=*/0, /*keep_newest=*/true, newest.adapter_generation);
     }
 
-    /// Each parked conversation with no pictures and the control-vector state `cvec`: its live tokens, the model's own
-    /// pieces.  A prompt that spells a reply in other pieces is respelled against these before `best` matches it by
-    /// ids (Request::respell_prompt); the references hold until the cache next changes.
+    /// Each parked conversation of the adapter generation `generation` with no pictures and the control-vector state
+    /// `cvec`: its live tokens, the model's own pieces.  A prompt that spells a reply in other pieces is respelled
+    /// against these before `best` matches it by ids (Request::respell_prompt); the references hold until the cache
+    /// next changes.  The generation is required, as `best`'s and `covers_park`'s are: a conversation of another
+    /// generation is never a respell source (its K/V was computed under other weights).
     template <class F>
-    void each_live_ids(bool cvec, F&& f) const {
+    void each_live_ids(bool cvec, uint64_t generation, F&& f) const {
         for (const auto& e : entries_)
-            if (e.cvec == cvec && e.live.imgs.empty() && !e.live.ids.empty()) f(e.live.ids);
+            if (e.adapter_generation == generation && e.cvec == cvec && e.live.imgs.empty() && !e.live.ids.empty())
+                f(e.live.ids);
     }
 
     /// `m` reaches its entry through a checkpoint the entry holds a deeper one than: the prompt shares the

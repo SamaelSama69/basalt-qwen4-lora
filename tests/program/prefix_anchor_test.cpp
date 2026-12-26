@@ -201,7 +201,7 @@ int run_prefix_anchor_test() {
         int offered = 0;
         HeldMeet m;
         Ids from;
-        cache.each_live_ids(true, [&](const std::vector<int32_t>& ids) {
+        cache.each_live_ids(true, 0, [&](const std::vector<int32_t>& ids) {
             ++offered;
             const HeldMeet k = meet(prompt, ids);
             if (k.held > m.held) { m = k; from = ids; }
@@ -216,8 +216,18 @@ int run_prefix_anchor_test() {
         pictured.live.imgs = {{2, 99}};
         cache.put(std::move(pictured));
         offered = 0;
-        cache.each_live_ids(true, [&](const std::vector<int32_t>&) { ++offered; });
+        cache.each_live_ids(true, 0, [&](const std::vector<int32_t>&) { ++offered; });
         check(offered == 1, "a parked conversation with pictures is not offered");
+        // The generation filter: a park of another adapter generation is not a respell source, as best() and
+        // covers_park() filter it (a cross-generation respell would restore another adapter's K/V).
+        auto gen1 = parked({10, 11, 1, 2, 4, 6, 7}, true);   // another conversation, of generation 1
+        gen1.adapter_generation = 1;
+        cache.put(std::move(gen1));
+        int offered_gen2 = 0, offered_gen1 = 0;
+        cache.each_live_ids(true, 2, [&](const std::vector<int32_t>&) { ++offered_gen2; });
+        cache.each_live_ids(true, 1, [&](const std::vector<int32_t>&) { ++offered_gen1; });
+        check(offered_gen2 == 0, "a gen-2 request is not offered a gen-1 park");
+        check(offered_gen1 == 1, "the same generation is offered its own park");
     }
     constexpr int64_t ctx = 8 + 6 + 16;
     check(respell_cap(7, 6, 16, ctx + 1, false) == 16, "a longer prompt that leaves max_new room is taken");

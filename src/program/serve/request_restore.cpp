@@ -71,13 +71,14 @@ void Request::respell_prompt() {
             if (b != own_slot && !sl.active && sl.cached && sl.cvec == want_cvec && sl.imgs.empty()) offer(sl.ids, slot_name(b));
         }
     // the parked tiers: the RAM cache's entries stay put until the restore below takes one; a stored conversation's
-    // ids live under the disk store's lock, so the one that meets the prompt is copied out
-    runtime_.conversations->each_live_ids(want_cvec, [&](const std::vector<int32_t>& held) {
+    // ids live under the disk store's lock, so the one that meets the prompt is copied out.  Both tiers offer only
+    // this request's adapter generation's conversations, as best() and covers_park() match them.
+    runtime_.conversations->each_live_ids(want_cvec, runtime_.request_lora_generation, [&](const std::vector<int32_t>& held) {
         offer(held, [] { return std::string("a conversation parked in RAM"); });
     });
     std::vector<int32_t> stored;
     if (runtime_.disk.enabled())
-        runtime_.disk.each_live_ids(want_cvec, [&](const std::vector<int32_t>& held) {
+        runtime_.disk.each_live_ids(want_cvec, runtime_.request_lora_generation, [&](const std::vector<int32_t>& held) {
             if (offer(held, [] { return std::string("a conversation on disk"); })) {
                 stored = held;
                 best = &stored;

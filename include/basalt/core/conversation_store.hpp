@@ -107,10 +107,12 @@ public:
     Match best(const int32_t* prompt, size_t n, const std::vector<ConversationImageKey>& images, bool cvec,
                uint64_t generation = 0);
 
-    /// Each stored conversation of this identity with no pictures and the control-vector state `cvec`: its live tokens,
-    /// under the store's lock (copy what must outlive the call).  A prompt that spells a reply in other pieces than the
-    /// model wrote it is respelled against these before `best` matches it by ids (Request::respell_prompt).
-    void each_live_ids(bool cvec, const std::function<void(const std::vector<int32_t>&)>& f) const;
+    /// Each stored conversation of this identity under the LoRA generation `generation` with no pictures and the
+    /// control-vector state `cvec`: its live tokens, under the store's lock (copy what must outlive the call).  A
+    /// prompt that spells a reply in other pieces than the model wrote it is respelled against these before `best`
+    /// matches it by ids (Request::respell_prompt).  The generation is required, as `best`'s is: a conversation of
+    /// another generation is never a respell source (its K/V was computed under other weights).
+    void each_live_ids(bool cvec, uint64_t generation, const std::function<void(const std::vector<int32_t>&)>& f) const;
 
     /// Bytes `load` allocates for `m` (the RAM admission's figure); with `kv` false, those of a load that leaves the
     /// K/V in its files.

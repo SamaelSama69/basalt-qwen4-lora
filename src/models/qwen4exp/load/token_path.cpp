@@ -37,6 +37,10 @@ int token_path(Context& context) {
 
     Drive drive;
     drive.d.src = srcp;
+    // The one and only ExpertDispatch::lora assignment - and this is shared by CLI generate AND serve start
+    // (cache_fill -> token_path -> resident_plan -> ... -> dispatch -> serve::run): the bank is initialized in
+    // model() before this runs, so g.lora stands for a serve start with --lora-root too.  CPU-pool decode
+    // (solo and batch) gets the routed delta on both paths; do not read this as CLI-only.
     if (g.lora) drive.d.lora = &g.lora->routed_host();
     drive.d.n_expert = g.n_expert;
     // ---- THE HIT PATH.  Every one of these is required for `hits_ready()`, which is all-or-nothing on

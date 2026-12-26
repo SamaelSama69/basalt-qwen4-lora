@@ -217,14 +217,23 @@ void narrow_kv_window_to_sessions(Options& o) {
 }
 
 bool normalize_speculation_options(Options& o) {
-    // Single-active-generation batch LoRA (Phase 5 policy 2): speculative decoding is OFF in multi-slot LoRA mode
-    // (the draft paths are solo-shaped; throughput comes from batching). Solo LoRA keeps its spec configuration.
+    // Single-active-generation batch LoRA (Phase 5 policy 2, narrowed by item 4): speculative decoding stays OFF in
+    // multi-slot LoRA mode for MTP/lookup configurations (their draft paths are solo-shaped; throughput comes from
+    // batching).  DFlash2 is the exception (item4-design.md D1): o.dflash2 stands only when the block drafter was
+    // selected (load/engine_run.cpp:103-104, :126 - the pack's dflash2 section + --drafter dflash2-or-auto + not
+    // dmtp), and its rings, floors and batch draft/commit paths are per-session and LoRA-unaware, so a DFlash2-driven
+    // spec survives here: the drafter loads with max(batch,1) sessions (load/sessions.cpp:721-730) and batch_spec
+    // follows df_on (serve/serve.cpp:50).  Solo LoRA keeps its spec configuration.
     // This must land BEFORE no_spec is derived: the load path validates the normalized spec (one-token windows),
     // not the raw flag - zeroing o.spec alone left the start refused ("needs --spec T (T >= 2; --serve also
     // takes 0)") because no_spec had already been computed from the requested width.
-    if (o.serve && !o.lora_root.empty() && o.batch > 1 && o.spec > 0) {
+    const bool dflash2_selected = !o.dflash2.empty();
+    if (o.serve && !o.lora_root.empty() && o.batch > 1 && o.spec > 0 && !dflash2_selected) {
         basalt::log::warn("basalt serve", "runtime LoRA in batch mode: speculative decoding is off (--spec 0)");
         o.spec = 0;
+    }
+    if (o.serve && !o.lora_root.empty() && o.batch > 1 && o.spec >= 2 && dflash2_selected) {
+        basalt::log::info("basalt serve", "runtime LoRA in batch mode: DFlash2 drafting on (--spec %d, %d slots)", o.spec, o.batch);
     }
     // --serve with --spec 0 or 1: no speculation.  The drafter is not loaded, prompt lookup is off, and every step
     // is a one-token window through the verify path.

@@ -58,9 +58,10 @@ int model(Context& context) {
             return fatal_start_error("runtime LoRA requires Qwen4-35B-A3B on one GPU");
         }
         // Single-active-generation batch mode (Phase 5): every slot shares the one selected adapter generation;
-        // mixed or keyless windows are refused at bind/admission.  Speculative decoding is OFF in LoRA batch mode
-        // (policy 2) - that normalization lives in cli::normalize_speculation_options (options.cpp), BEFORE no_spec
-        // is derived, so the validated start state is the normalized one (one-token windows).
+        // mixed or keyless windows are refused at bind/admission.  Speculative decoding stays OFF in LoRA batch mode
+        // for MTP/lookup configurations (policy 2; item 4 narrowed it: a DFlash2-driven spec survives - the guard in
+        // cli::normalize_speculation_options (options.cpp), BEFORE no_spec is derived, so the validated start state
+        // is the normalized one).
         lora_bank.emplace();
         if (!lora_bank->init(g, err, !o.no_pool, o.lora_vram_mib)) return fatal_start_error("runtime LoRA: " + err);
         // Keep the resident expert copy from consuming the registry and its bounded load/switch peak.

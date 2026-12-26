@@ -74,6 +74,13 @@ path of the NVFP4 pack and `QA` to the absolute test directory. Use the same pat
    python tests/models/qwen4exp/check_lora_http.py --root "$QA" --pack "$PACK" --draft on --against /tmp/direct.json
    ```
 
+   **Batch mode (item 4):** the same identity protocol extends to `--max-running N > 1` under `--lora-root`:
+   restart with `--spec 8 --drafter dflash2 --prompt-cache 6` (an explicit `--prompt-cache` plus a named
+   drafter is the warm-drafter gate - without both, prompt reuse is zeroed), run this check against the
+   direct run, and require actual draft proposals and the same greedy token bytes. The batch-vs-solo draft
+   divergence check (`--exp dflash2_batch_check`) compares only when a window carries more than one draft
+   row, so run it with concurrent slots, not sequential prompts.
+
 The probe hashes the pack before and after the checks (two full reads). Chat requests use the same
 session and prompt. It also checks a raw completion and the generation headers on both routes.
 First and subsequent answer-token logprob fingerprints must distinguish

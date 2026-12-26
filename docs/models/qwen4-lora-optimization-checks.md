@@ -36,7 +36,7 @@ only if memory permits, changing the client cap too. Compare actual token counts
 | Ordinary VRAM reserve | default 105 MiB | same build, add `--lora-vram-mib 4` | Actual experts cached, hit rate and wall time. Use OpenUncensored or nchapman, **not** trial-14 (minimum 67 MiB). |
 | Routed layout | unmodified layout | apply layout patch only | Same FP32 factors and expert IDs. Run `routed_lora_parity` first. |
 | Routed storage | layout only | add source-precision patch | Repeat separately for nchapman and OpenUncensored. Record mapped payload vs pinned allocation and registry; never count ordinary VRAM here. |
-| DFlash 2 | replace MTP options with `--drafter dflash2 --spec 8` | same build, add `--exp df2_lora_live=1` | Eligible direct follow-ups must log nonzero retained rows before attributing a gain; switches/reloads must log zero. Compare accepted/proposed and windows per 128 generated tokens. |
+| DFlash 2 | replace MTP options with `--drafter dflash2 --spec 8` (valid in batch mode under `--lora-root` since item 4) | same build with `--spec 0` | Retention is unconditional (`keep_live_draft`): eligible direct follow-ups (same-generation live resumes) keep their ring floor + vocab context; switches, reloads and cross-slot resumes always start a fresh drafter history at the resume position. Compare accepted/proposed and windows per 128 generated tokens; greedy tokens must match the plain-batch arm. |
 | Windows placement | native Windows direct | native Windows RAM if it fits | Follow [Windows instructions](qwen4-lora-windows.md). Compare WSL to native separately with the **same** I/O mode, not against a different memory profile. |
 
 No eligible live hit, no GPU test, or substantial paging means **inconclusive**, not a pass.

@@ -92,7 +92,9 @@ def run_keyed(name, prompt_key, max_tokens=64):
     return s
 
 def run_concurrent_keyed(name, jobs, max_tokens=64):
-    """jobs: list of prompt keys; one thread each; returns {key: summary}."""
+    """jobs: list of prompt keys (repeats allowed); one thread each; returns [(key, summary), ...] in job
+    order - a LIST, so duplicate prompt keys do not collide (run 1's burst counter keyed a dict by prompt
+    name and undercounted ok/tokens at n=8; the requests themselves were all 200)."""
     results = [None] * len(jobs)
     def worker(i, k):
         st, hd, resp = chat(PROMPTS[k], lora=name, max_tokens=max_tokens)
@@ -103,10 +105,7 @@ def run_concurrent_keyed(name, jobs, max_tokens=64):
     for t in threads: t.start()
     for t in threads: t.join()
     wall = time.time() - t0
-    out = {}
-    for k, s in results:
-        out[k] = s
-    return out, wall
+    return results, wall
 
 def first_diff(a, b):
     """The first diverging character position of two strings (None when equal)."""
@@ -208,9 +207,9 @@ def cmd_burst(n, max_tokens):
     jobs = [list(PROMPTS)[i % len(PROMPTS)] for i in range(n)]
     st, hd, resp = load_adapter(ADAPTER)
     print(f"LOAD {ADAPTER}: status={st}", flush=True)
-    out, wall = run_concurrent_keyed(ADAPTER, jobs, max_tokens=max_tokens)
-    ok = sum(1 for k in out if out[k]["status"] == 200)
-    toks = sum((out[k].get("usage") or {}).get("completion_tokens") or 0 for k in out)
+    results, wall = run_concurrent_keyed(ADAPTER, jobs, max_tokens=max_tokens)
+    ok = sum(1 for _, s in results if s["status"] == 200)
+    toks = sum((s.get("usage") or {}).get("completion_tokens") or 0 for _, s in results)
     print(f"BURST n={n} max_tokens={max_tokens} wall={wall:.2f}s ok={ok}/{n} completion_tokens={toks} "
           f"approx_tok_s={toks / wall:.1f}" if wall > 0 else "BURST wall=0", flush=True)
 

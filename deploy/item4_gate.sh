@@ -73,16 +73,24 @@ say "===== 2. drafted4 engine (dflash2 spec 8 prompt-cache 6, fixed placement) =
 EXTRA_ARGS="$DRAFTED_EXTRA" bash deploy/start-8990-batch.sh i4drafted 4 int8 8 2>&1 | tee -a "$GLOG"
 wait_ready /tmp/merged-batch-i4drafted.log || { say "GATE_ABORT: drafted4 not ready"; exit 1; }
 BLOG=/tmp/merged-batch-i4drafted.log
-if grep -q "DFlash2 drafting on" "$BLOG"; then
-  say "VACUITY-GUARD 1 PASS: 'DFlash2 drafting on' in the start log (the narrowed guard let the spec through)"
+# basalt::log writes to the engine's own log (its path is echoed on stdout at start), NOT to the launcher's
+# stdout log - run 1's guards grepped the wrong file and reported false FAILs.  The engine log carries both
+# the "DFlash2 drafting on" info line and the per-request "drafts accepted X of Y" summaries; the stdout
+# log's s-lines carry acc=<pct>.  (Same-config runs append to one engine log, so a stale info line is
+# possible - the acc= signal is per-run and independent.)
+ELLOG=$(grep -oE "engine log: \S+" "$BLOG" | head -1 | awk '{print $3}')
+say "engine log: ${ELLOG:-<not parsed>}"
+if [ -n "$ELLOG" ] && grep -q "DFlash2 drafting on" "$ELLOG"; then
+  say "VACUITY-GUARD 1 PASS: 'DFlash2 drafting on' in the engine log (the narrowed guard let the spec through)"
 else
   say "VACUITY-GUARD 1 FAIL: no 'DFlash2 drafting on' - the guard did NOT let the spec through"
 fi
 step "2a. G1 drafted identity_out" "$PY" deploy/item4_gate.py identity_out "$R/g1_draft.json"
 say "draft counters after identity_out (nonzero offers = the drafter fired):"
-grep -oE "drafts accepted [0-9]+ of [0-9]+" "$BLOG" | tail -8 | tee -a "$GLOG"
-OFFERED=$(grep -oE "drafts accepted [0-9]+ of [1-9][0-9]*" "$BLOG" | wc -l)
-say "VACUITY-GUARD 2: requests with nonzero draft offers = $OFFERED"
+grep -oE "drafts accepted [0-9]+ of [0-9]+" "$ELLOG" 2>/dev/null | tail -8 | tee -a "$GLOG"
+OFFERED=$(grep -oE "drafts accepted [0-9]+ of [1-9][0-9]*" "$ELLOG" 2>/dev/null | wc -l)
+ACC=$(grep -oE "acc=[0-9]+%" "$BLOG" | grep -cvE "acc=0%" || true)
+say "VACUITY-GUARD 2: requests with nonzero draft offers = $OFFERED; stdout s-lines with acc>0% = $ACC"
 step "2b. G1 identity_cmp (stock vs drafted)" "$PY" deploy/item4_gate.py identity_cmp "$R/g1_stock.json" "$R/g1_draft.json"
 step "2c. G5 burst drafted4" "$PY" deploy/item4_gate.py burst 4 256
 step "2d. G2 gen1_dirty (4 concurrent keyed gen1 requests dirty every slot)" "$PY" deploy/item4_gate.py gen1_dirty
@@ -118,7 +126,12 @@ step "5a. burst stock8" "$PY" deploy/item4_gate.py burst 8 256
 stop_8990
 EXTRA_ARGS="$DRAFTED_EXTRA" bash deploy/start-8990-batch.sh i4drafted8 8 int8 8 2>&1 | tee -a "$GLOG"
 wait_ready /tmp/merged-batch-i4drafted8.log || { say "GATE_ABORT: drafted8 not ready"; exit 1; }
-grep -q "DFlash2 drafting on" /tmp/merged-batch-i4drafted8.log && say "VACUITY-GUARD(8) PASS: drafting on" || say "VACUITY-GUARD(8) FAIL"
+ELLOG8=$(grep -oE "engine log: \S+" /tmp/merged-batch-i4drafted8.log | head -1 | awk '{print $3}')
+if [ -n "$ELLOG8" ] && grep -q "DFlash2 drafting on" "$ELLOG8"; then
+  say "VACUITY-GUARD(8) PASS: drafting on"
+else
+  say "VACUITY-GUARD(8) FAIL"
+fi
 step "5b. burst drafted8" "$PY" deploy/item4_gate.py burst 8 256
 stop_8990
 

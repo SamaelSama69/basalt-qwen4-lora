@@ -934,6 +934,12 @@ bool Engine::kv_release_side(const KvSide& sd, basalt::core::SessionState& s, in
     if (!kv_drain(e)) return false;
     const int64_t before = xc.slots(), had = basalt::core::session_kv_cells(s);
     if (!basalt::core::session_kv_unmap(s, cells, e)) { e = "elastic KV: " + e; return false; }
+    // a device error the release itself caused or found stays here, named, instead of surfacing at the next
+    // sync far from its cause: a slot whose state cannot be proven clean is refused, never zeroed
+    if (const cudaError_t me = cudaGetLastError(); me != cudaSuccess) {
+        e = "elastic KV: releasing the cells left the device in error: " + std::string(cudaGetErrorString(me));
+        return false;
+    }
     if (regrow && !cache_regrow_side(sd, e)) return false;
     ++kv_moves;
     // a pool slot's turn often gives back nothing a page holds: said only when something moved

@@ -141,6 +141,20 @@ int main() {
     }
     check(same, "conversation_checkpoint_bytes(g, lo, hi) is the carved session's");
 
+    // ---- the lazy state arena's mapping decision: zero_slot's ensure-mapped predicate.  A slot past the first
+    // holds its whole state in one lazy arena (SessionState::state_arena); a release to zero (the generation-
+    // mismatch drop, a flush) gives it back with the conversation's cells, and the zero must back it again
+    // before its memsets (session_state_lazy_unmapped).
+    {
+        core::SessionState fixed;   // the solo session and every fixed-buffer session: no lazy range
+        check(!core::session_state_lazy_unmapped(fixed), "a fixed-buffer session's state is never unmapped");
+        core::SessionState lazy;
+        core::KvArena arena;        // a slot past the first: its state's range, backed from nothing until the first kv_back
+        lazy.state_arena = &arena;
+        check(core::session_state_lazy_unmapped(lazy), "a lazy range that backs nothing is unmapped: the zero must back it again");
+        // (a mapped lazy range reads as backed; the mapping itself needs a device - the engine's gate covers it)
+    }
+
     // ---- the late terms: what the start holds at its floor counts the batch graphs as taken, within the budget
     generate::LateAsk la;
     la.g = &g;

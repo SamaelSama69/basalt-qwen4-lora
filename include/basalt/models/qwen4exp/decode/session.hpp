@@ -44,6 +44,11 @@ struct SessionState {
     std::vector<KvArena*> kv_extra;
     /// The range this session's layers' pool arrays share (QsaKvGroup), also among `kv_extra`'s: owned, released with the session.
     KvArena* kv_group = nullptr;
+    /// A slot past the first under the elastic KV: the lazy arena its whole state is carved from (the GDN rows, the
+    /// QSA states' indexer rows, the PLE history) - mapped by the first kv_back that gives it cells and given back
+    /// with them (a release to zero takes the state with the cells).  Not owned (the slot's deleter is); null on the
+    /// solo session and every fixed-buffer session, whose state is never unmapped.
+    KvArena* state_arena = nullptr;
     QsaBuffers qsa_bufs;                 ///< scratch, shared across the 12 (they never run concurrently)
     void* qsa_buf_arena = nullptr;
 
@@ -116,6 +121,11 @@ uint64_t slot_state_init(const ModelGeometry& g, int64_t max_cells, int64_t k, v
                          const SessionState& rope_from, int64_t layer_lo = 0, int64_t layer_hi = -1);
 /// A slot whose state was given back and backed again (zeroed): its PLE window as a new session's.
 void slot_state_remap(SessionState& s);
+/// True when the session's state is a lazy range that backs nothing now: a release to zero (the generation-mismatch
+/// drop, a flush) gave a slot past the first its cells back, and its state lives in the same range as them, so the
+/// memsets of a zero would fault on the unmapped range until the first kv_back maps it again.  A fixed-buffer
+/// session's state is never unmapped; a mapped lazy range reads as backed.
+bool session_state_lazy_unmapped(const SessionState& s);
 /// Zeroes what a slot's session keeps, as `session_zero` does for a whole one.
 void slot_state_zero(SessionState& s, const ModelGeometry& g, void* stream);
 /// Before the memory `session_init` carved is freed: forgets what points into it from outside the session (the rope

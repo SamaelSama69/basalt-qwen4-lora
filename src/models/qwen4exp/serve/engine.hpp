@@ -749,6 +749,7 @@ private:
     bool privatize_slot(int b, int64_t pos, std::string& e, bool trim_tail = false);
     bool drop_shared_slot(int b, std::string& e);
     bool zero_slot(int b, std::string& e, int64_t keep_cells = -1);
+    bool slot_state_unmapped(int b) const;   ///< slot b's state is a lazy range that backs nothing now on any stage
     basalt::model::Result slot_kv_back(int b, int64_t positions);
     void slot_kv_trim(int b, int64_t positions);
     bool trims_due() const;

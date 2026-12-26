@@ -3,9 +3,11 @@
 #include "session_runtime.hpp"
 
 #include <cstdlib>
+#include <functional>
 #include <memory>
 #include <set>
 #include <string>
+#include <vector>
 
 namespace {
 using namespace basalt;
@@ -37,6 +39,14 @@ struct TestSession final : ModelSession {
 
     int64_t draft_from = -1;
     bool draft_keep_live = false;
+    // The KV bookkeeping the runtime asks of this session: the generation-mismatch drop trims the slot's KV to
+    // zero before the cold read (Request::restore), and the stand-in records it.  The first read of the new
+    // conversation runs `on_first_read`: the drop must have cleared the BSlot and reset its generation by then
+    // (the engine's zero_slot backs the dropped slot's lazy state range again before its memsets - the predicate
+    // and the ordering are the engine's; the stand-in records what it can see of the sequence).
+    std::vector<int64_t> trims;
+    std::function<void()> on_first_read;
+    void kv_trim(int64_t positions) override { trims.push_back(positions); }
     void begin_lora_draft(int64_t resume, bool keep_live = false) override {
         draft_from = resume;
         draft_keep_live = keep_live;
@@ -52,7 +62,10 @@ struct TestSession final : ModelSession {
     Result set_logit_bias(const float*) override { return {}; }
     void read(int64_t at, const int32_t* tokens, int n) {
         if (first < 0) first = at;
-        if (!at) { owner = bound; held = 0; checksum = bound; }
+        if (!at) {
+            owner = bound; held = 0; checksum = bound;
+            if (on_first_read) on_first_read();
+        }
         require(at == held, "gap in the live history");
         require(owner == bound, "another generation's state reused");
         for (int i = 0; i < n; ++i) checksum = checksum * 257 + tokens[i];
@@ -216,6 +229,35 @@ void run_batch(bool lora, int cache) {
             "the retired generation's slot conversation must be flushed");
     // 5. Keyless now works (selection detached to base): slot 1 re-reads cold.
     bgen(1, 0, 8, 0);
+    // 6. The gate's crash shape on the stand-in: the slot holds the KEYLESS base-era conversation (generation
+    // 0) and a keyed request of a NEW generation (adapter B, generation 3) is placed onto it.  The mismatch
+    // drop must fire: its eager kv_trim(0) on the slot's session, the BSlot cleared and its generation reset
+    // before the new read starts, and the read cold from 0 - the dropped conversation is not offered.  (The
+    // real engine's zero_slot must back the dropped slot's lazy state range again before its memsets: the
+    // predicate is session_state_lazy_unmapped, unit-tested in qwen4exp_late_sizes_test.)
+    if (lora && cache) {
+        require(rt.bs[1].cached && rt.bs[1].generation == 0, "slot 1 must hold the cached keyless conversation");
+        slots[1]->registered.insert(3);
+        TestSession& s = *slots[1];
+        s.first = -1;
+        s.trims.clear();
+        s.on_first_read = [&] {
+            require(rt.bs[1].generation == 0 && !rt.bs[1].cached && rt.bs[1].ids.empty(),
+                    "the mismatch drop must clear the BSlot and reset its generation before the new read");
+        };
+        rt.in_lines.push_back("BGEN 1 1 lora=3 " + prompt(8));
+        require(rt.dispatch() == Flow::next, "keyed BGEN onto a keyless cache failed");
+        for (int guard = 0; rt.bs[1].active && guard < 200; ++guard)
+            require(rt.dispatch() == Flow::next, "slot round failed");
+        s.on_first_read = nullptr;
+        require(!rt.bs[1].active, "the slot's request did not end");
+        require(s.first == 0, "the mismatched conversation must be dropped cold, not offered");
+        // The drop trims the slot's KV to zero first (eager, before the cold read); the request's own
+        // release_room then trims past its prompt and first window (n + max_window = 8 + 1).
+        require(s.trims.size() == 2 && s.trims[0] == 0 && s.trims[1] == 9,
+                "the drop must trim the slot's KV to zero first; the request trims past its prompt after");
+        require(rt.bs[1].cached && rt.bs[1].generation == 3, "the new conversation is tagged with its generation");
+    }
 }
 
 }  // namespace

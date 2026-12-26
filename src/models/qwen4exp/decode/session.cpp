@@ -232,6 +232,11 @@ void slot_state_remap(SessionState& s) {
     s.ple_token = -1;
 }
 
+bool session_state_lazy_unmapped(const SessionState& s) {
+    // the lazy range exists and backs nothing now: a zero's memsets over it would fault until a kv_back maps it again
+    return s.state_arena != nullptr && s.state_arena->mapped_bytes() == 0;
+}
+
 void slot_state_zero(SessionState& s, const ModelGeometry& g, void* stream) {
     cudaStream_t cs = (cudaStream_t) stream;
     cudaMemsetAsync(s.gdn_state, 0, (size_t) s.gdn_alloc * gdn_state_floats(g) * 4, cs);

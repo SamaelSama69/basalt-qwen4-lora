@@ -140,6 +140,18 @@ bool Engine::drop_shared_slot(int b, std::string& e) {
     return true;
 }
 
+// whether slot b's state is a lazy range that backs nothing now on any stage: a release to zero (the
+// generation-mismatch drop, a flush) gave a slot past the first its cells back, and its state lives in the
+// same range as them
+bool Engine::slot_state_unmapped(int b) const {
+    if (bslot_ss.empty()) return false;
+    for (size_t k = 0; k <= stages.size(); ++k) {
+        if (k >= bslot_ss.size() || (size_t) b >= bslot_ss[k].size()) return false;
+        if (basalt::core::session_state_lazy_unmapped(*bslot_ss[k][b])) return true;
+    }
+    return false;
+}
+
 // a request that starts at position 0 finds the slot's state as a new sequence's: zeroed, on every stage
 bool Engine::zero_slot(int b, std::string& e, int64_t keep_cells) {
     // the windows' deferred commit lands before the slot is zeroed: a bound slot's, or the main session's without slot sessions
@@ -157,12 +169,35 @@ bool Engine::zero_slot(int b, std::string& e, int64_t keep_cells) {
             }
         }
     }
+    // A dropped slot's state can be unmapped: the memsets below would fault on the range.  Back it again first,
+    // with the keep_cells semantics of the branch above (a map of no cells maps nothing, so at least one).  The
+    // admission that preceded the request can predate the drop (a cached slot is admitted before restore() runs),
+    // so this is the seam that makes the zero safe regardless of prior trim state - for every caller.  A slot
+    // whose state cannot be backed is refused here, never zeroed.
+    if (kv_floor > 0 && slot_state_unmapped(b)) {
+        const int64_t need = keep_cells > 0 ? keep_cells : 1;
+        if (const Result r = slot_kv_back(b, need); !r.ok()) {
+            e = r.message;
+            return false;
+        }
+        if (const cudaError_t me = cudaGetLastError(); me != cudaSuccess) {
+            e = std::string("zeroing slot ") + std::to_string(b) + ": backing the dropped state range: " +
+                cudaGetErrorString(me);
+            return false;
+        }
+    }
     if (!mrope_host.empty() && !vis_set(b, {}, false, e)) return false;
     for (size_t k = 0; k <= stages.size(); ++k) {
         basalt::core::SessionState& u = stage_state(k, b);
         const basalt::core::OnDevice on(k == 0 ? 0 : stages[k - 1]->dev);
         if (&u == (k == 0 ? &ss : &stages[k - 1]->ss) || bslot_ss.empty()) basalt::core::session_zero(u, g, nullptr, k == 0 ? main_cs : (void*) stages[k - 1]->stream);
         else basalt::core::slot_state_zero(u, g, k == 0 ? main_cs : (void*) stages[k - 1]->stream);
+        // a memset that could not be queued says so here, named, instead of deferring to the next sync
+        if (const cudaError_t qe = cudaGetLastError(); qe != cudaSuccess) {
+            e = std::string("zeroing slot ") + std::to_string(b) + "'s state: the memsets could not be queued: " +
+                cudaGetErrorString(qe);
+            return false;
+        }
         if (cudaStreamSynchronize(k == 0 ? main_stream : stages[k - 1]->stream) != cudaSuccess) {
             e = std::string("zeroing slot ") + std::to_string(b) + "'s state: " + cudaGetErrorString(cudaGetLastError());
             return false;

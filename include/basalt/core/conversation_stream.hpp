@@ -40,6 +40,9 @@ struct ConversationSource {
     std::array<int64_t, 18> geometry{};
     int64_t layer_lo = 0, layer_hi = 0;
     bool cvec = true;
+    /// The LoRA generation the K/V and the running state were computed under (SavedConversation::adapter_generation;
+    /// 0: the base model).  The write records it with the conversation, and a read matches only its own generation's.
+    uint64_t adapter_generation = 0;
     const std::vector<int32_t>* ids = nullptr;
     const std::vector<ConversationImageKey>* imgs = nullptr;
     std::vector<const ConversationCheckpoint*> checkpoints;

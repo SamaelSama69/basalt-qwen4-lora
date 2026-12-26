@@ -128,8 +128,10 @@ Flow Request::restore() {
     const bool scoped = !runtime_.o.lora_root.empty();
     // Single-active-generation batch LoRA (Phase 5): a slot-bound request may carry the engine's selected
     // generation - the bind validation at parse time (request_parse.cpp) refuses keyless text and undrained
-    // switches, and a same-generation bind is a no-op.  The scoped disablers further down (cross-slot
-    // checkpoint sharing, disk tier) stay off in v1: slots restore from their own state or re-read.
+    // switches, and a same-generation bind is a no-op.  The cross-slot checkpoint sharing disabler below stays
+    // off in v1: slots restore from their own state or re-read.  The disk tier is not a disabler any more: its
+    // records carry the generation they were stored under and every match filters by it, so adapter scope reads
+    // it as the base does (only this request's generation's conversations can be restored).
     const bool same_generation = runtime_.live_lora_generation == runtime_.request_lora_generation;
     in_slot = runtime_.slot0_solo() && slot_b > 0;
     solo_req = in_slot && runtime_.solo_slot > 0;   // decoded here, solo-style, on the slot's own state
@@ -264,9 +266,10 @@ Flow Request::restore() {
         in_tokens = parked.tokens;   // where the incoming image continues: the RAM tier's match or the disk's
         in_live = parked.live;
         // the disk tier, when it holds a longer start than every other source: read back cut at its match, after the
-        // RAM guard's wait below (the read takes RAM)
-        on_disk = !scoped && runtime_.disk.enabled() ? runtime_.disk.best(ids32.data(), ids32.size(), runtime_.req_imgs, want_cvec)
-                           : basalt::core::ConversationStore::Match{};
+        // RAM guard's wait below (the read takes RAM).  best() matches only this request's adapter generation's
+        // records, so the tier is read in adapter scope as in the base's
+        on_disk = runtime_.disk.enabled() ? runtime_.disk.best(ids32.data(), ids32.size(), runtime_.req_imgs, want_cvec, runtime_.request_lora_generation)
+                          : basalt::core::ConversationStore::Match{};
         from_disk = on_disk.tokens > std::max({resume, slot_tokens, parked.tokens});
     };
     select_sources();
@@ -384,7 +387,7 @@ Flow Request::restore() {
             runtime_.disk.touch(on_disk);   // the writes that make room for it evict it last
             admitted = runtime_.admit_streamed(need, floor, &why);
             // what left RAM for it went into the disk tier's index: the match is looked up again
-            on_disk = runtime_.disk.best(ids32.data(), ids32.size(), runtime_.req_imgs, want_cvec);
+            on_disk = runtime_.disk.best(ids32.data(), ids32.size(), runtime_.req_imgs, want_cvec, runtime_.request_lora_generation);
             admitted = admitted && on_disk.tokens == wanted;
         }
         if (!admitted) {

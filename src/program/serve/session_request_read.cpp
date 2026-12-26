@@ -42,7 +42,6 @@ Flow SessionRequest::admit_room() {
 int64_t SessionRequest::held_tokens() {
     if (runtime_.o.prompt_cache <= 0) return 0;
     const bool cvec = cvec_wanted();
-    const bool scoped = !runtime_.o.lora_root.empty();   // restore() reads no disk tier in adapter scope
     const int own = runtime_.solo_slot >= 0 ? runtime_.solo_slot : runtime_.admit_slot;
     const bool in_own = runtime_.slot0_solo() && own > 0;
     const bool copies = runtime_.slots_copy_checkpoints();
@@ -66,12 +65,12 @@ int64_t SessionRequest::held_tokens() {
         if (mine || (!in_own && !sl.active && runtime_.slots_share_cells())) offer(sl.ids, sl.imgs, mine ? -1 : b);
         chain(sl.checks, mine ? -1 : b);
     }
-    // The parked tier is keyed by adapter generation: count only this request's own generation's parks,
+    // Both tiers are keyed by adapter generation: count only this request's own generation's parks and records,
     // exactly as restore()'s best() matches them (the parameter's default 0 would count another's).
     const auto parked = runtime_.conversations->best(ids32, runtime_.req_imgs, cvec, runtime_.request_lora_generation);
     most = std::max(most, parked.tokens);
-    if (!scoped && runtime_.disk.enabled())
-        most = std::max(most, runtime_.disk.best(ids32.data(), ids32.size(), runtime_.req_imgs, cvec).tokens);
+    if (runtime_.disk.enabled())
+        most = std::max(most, runtime_.disk.best(ids32.data(), ids32.size(), runtime_.req_imgs, cvec, runtime_.request_lora_generation).tokens);
     return most;
 }
 

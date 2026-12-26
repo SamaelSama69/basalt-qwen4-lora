@@ -41,8 +41,10 @@ namespace basalt::core {
 
 /// The stored-conversation format, written in every file header; a file of another format is dropped.  Change it
 /// whenever the stored bytes of a conversation change: the file layouts, the snapshot layout, the K/V or GDN state
-/// layout, a checkpoint state.
-inline constexpr uint32_t kConversationFormat = 2;
+/// layout, a checkpoint state.  3: the conversation file carries its adapter generation (kGen), so a conversation
+/// cached under one LoRA generation is never restored under another; the files of format 2 (no generation) are
+/// dropped, never misread.
+inline constexpr uint32_t kConversationFormat = 3;
 
 /// One aligned buffer of a read or a write, freed with it; `p` is null when it could not be allocated.
 struct ConversationStoreBuffer {
@@ -99,8 +101,11 @@ public:
 
     /// The longest stored prefix of `prompt` (live tokens or a checkpoint, with the same pictures and control-vector
     /// state), at most prompt.size() - 1 tokens; tokens == 0 when there is none.  Indexes first what other processes
-    /// stored in the directory since it last looked.
-    Match best(const int32_t* prompt, size_t n, const std::vector<ConversationImageKey>& images, bool cvec);
+    /// stored in the directory since it last looked.  Only conversations stored under `generation` (the LoRA
+    /// generation their K/V was computed under; 0: the base model) are matched: a conversation of another
+    /// generation is never restored under this one's.
+    Match best(const int32_t* prompt, size_t n, const std::vector<ConversationImageKey>& images, bool cvec,
+               uint64_t generation = 0);
 
     /// Each stored conversation of this identity with no pictures and the control-vector state `cvec`: its live tokens,
     /// under the store's lock (copy what must outlive the call).  A prompt that spells a reply in other pieces than the
@@ -162,11 +167,21 @@ public:
     /// eviction.  Returns at once: the files of a write in progress are removed when the writer ends it.
     Cleared clear();
 
-    /// Whether an image with these live tokens is stored or queued.
-    bool holds(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& images, bool cvec) const;
+    /// Whether an image with these live tokens is stored or queued under `generation` (0: the base model): a
+    /// conversation of another generation does not count, even with the same tokens - the two are distinct.
+    bool holds(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& images, bool cvec,
+               uint64_t generation = 0) const;
 
-    /// Whether each checkpoint can already be restored from a stored or queued conversation.
-    bool holds_checkpoints(const std::vector<ConversationCheckpoint>& checks, bool cvec) const;
+    /// Whether each checkpoint can already be restored from a stored or queued conversation of `generation`
+    /// (0: the base model): a checkpoint of another generation's conversation does not count.
+    bool holds_checkpoints(const std::vector<ConversationCheckpoint>& checks, bool cvec,
+                           uint64_t generation = 0) const;
+
+    /// Drops every stored or queued conversation of `generation` (0: the base model), its files and the part files
+    /// nothing uses any more, as clear() does for every generation.  What a retired generation left is unreachable
+    /// (best()/holds() filter by generation); this frees the space it holds.  A read of one dropped here finds its
+    /// match gone and returns false, as after an eviction.  Returns at once, as clear() does.
+    size_t erase_generation(uint64_t generation);
 
     /// Waits until every queued image is written and its RAM given back; `waiting` is called about once a second
     /// meanwhile.

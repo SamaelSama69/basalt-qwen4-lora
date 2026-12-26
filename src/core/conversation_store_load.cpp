@@ -186,6 +186,7 @@ bool ConversationStore::load_checked(const Match& m, SavedConversation& out, std
     std::vector<int64_t> checks;
     std::vector<uint64_t> check_keys, blocks;
     std::vector<uint8_t> kinds;
+    uint64_t generation = 0;
     {
         std::lock_guard<std::mutex> lk(mu_);
         Entry* ep = m.tokens > 0 ? find_entry_locked(m) : nullptr;
@@ -203,6 +204,7 @@ bool ConversationStore::load_checked(const Match& m, SavedConversation& out, std
         check_keys = e.check_keys;
         kinds = e.sources;
         blocks = e.blocks;
+        generation = e.adapter_generation;   // the file's kGen tag, checked when it was indexed
     }
     ids.assign(all_ids.begin(), all_ids.begin() + std::min<size_t>(all_ids.size(), (size_t) m.tokens));
     imgs = imgs_below(all_imgs, m.tokens);
@@ -229,6 +231,7 @@ bool ConversationStore::load_checked(const Match& m, SavedConversation& out, std
         img.layer_lo = src.layer_lo;
         img.layer_hi = src.layer_hi;
         img.cvec = src.cvec;
+        img.adapter_generation = src.adapter_generation;
         if (cut.root >= 0) {
             ConversationCheckpoint root = src.checkpoints[(size_t) cut.root];
             root.used = 0;
@@ -306,6 +309,7 @@ bool ConversationStore::load_checked(const Match& m, SavedConversation& out, std
     img.layer_lo = h.layer_lo;
     img.layer_hi = h.layer_hi;
     img.cvec = h.cvec != 0;
+    img.adapter_generation = generation;   // the indexed kGen tag: the image carries the generation its K/V is under
     const bool cvec = h.cvec != 0;
     // a block or state file checks out against the token prefix it belongs to as well as its bytes
     auto open_part = [&](char kind, uint64_t key, int64_t prefix_tokens, int64_t position) -> bool {

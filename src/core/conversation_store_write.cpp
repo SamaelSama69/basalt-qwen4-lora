@@ -68,6 +68,7 @@ std::unique_ptr<ConversationStore::Entry> ConversationStore::entry_of(const Conv
     e->name = snapshot_name(identity_, e->key, c.checkpoints);
     e->bytes = bytes;
     e->cvec = c.cvec;
+    e->adapter_generation = c.adapter_generation;
     e->ids = *c.ids;
     e->imgs = *c.imgs;
     for (const ConversationCheckpoint* k : c.checkpoints) {
@@ -610,12 +611,17 @@ bool ConversationStore::write_job(Job& job, const ConversationSource& img, uint6
         if (!part('s', srcs, h, key)) return false;
         job.check_keys.push_back(key);
     }
-    // the conversation file: tokens, pictures, the live state, the checkpoints, the K/V shapes and its tail
+    // the conversation file: tokens, pictures, the adapter generation, the live state, the checkpoints, the K/V
+    // shapes and its tail
     Srcs srcs;
     srcs.reserve(16 + img.checkpoints.size() + img.kv.size() * 7);
     add(srcs, kIds, 0, ids.size() * 4, host_bytes(ids.data(), ids.size() * 4));
     add(srcs, kImgs, 0, imgs.size() * sizeof(ConversationImageKey),
         host_bytes(imgs.data(), imgs.size() * sizeof(ConversationImageKey)));
+    // the generation the conversation's K/V was computed under (0: the base model), one u64: a read matches only
+    // its own generation's conversations, so the tag rides with the file under the section and block hashes
+    const uint64_t generation = img.adapter_generation;
+    add(srcs, kGen, 0, sizeof generation, host_bytes(&generation, sizeof generation));
     bool live_checked = false;   // a checkpoint at the live end: its state file holds the live state
     for (const ConversationCheckpoint* c : img.checkpoints)
         live_checked = live_checked || (int64_t) c->ids.size() == n_ids;

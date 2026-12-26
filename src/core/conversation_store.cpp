@@ -151,10 +151,13 @@ std::unique_ptr<ConversationStore::Entry> ConversationStore::index_file(const ba
         const Section* ids = nullptr;
         const Section* imgs = nullptr;
         const Section* refs = nullptr;
+        const Section* gen = nullptr;
+        uint32_t gens = 0;
         for (const Section& s : e->table) {
             if (s.kind == kIds) ids = &s;
             if (s.kind == kImgs) imgs = &s;
             if (s.kind == kRefs) refs = &s;
+            if (s.kind == kGen) { ++gens; gen = &s; }
             if (s.kind == kCheck) {
                 e->checks.push_back(s.meta[0]);
                 e->check_keys.push_back((uint64_t) s.meta[2]);
@@ -163,7 +166,10 @@ std::unique_ptr<ConversationStore::Entry> ConversationStore::index_file(const ba
                                          ? (uint8_t) s.meta[3] : (uint8_t) ConversationCheckpoint::kTurnEnd);
             }
         }
-        ok = ids && imgs && refs && ids->bytes == (uint64_t) e->head.n_ids * 4 &&
+        // the generation tag rides with the file under the section and block hashes: exactly one, eight bytes,
+        // read and checked like the tokens (a file without it, or with two of them, does not check out)
+        ok = ids && imgs && refs && gens == 1 && gen->bytes == sizeof e->adapter_generation &&
+             ids->bytes == (uint64_t) e->head.n_ids * 4 &&
              imgs->bytes == (uint64_t) e->head.n_imgs * sizeof(ConversationImageKey) &&
              refs->bytes == (uint64_t) e->head.n_blocks * 8 &&
              (int64_t) e->checks.size() == e->head.n_checks;
@@ -171,7 +177,7 @@ std::unique_ptr<ConversationStore::Entry> ConversationStore::index_file(const ba
             e->ids.resize((size_t) e->head.n_ids);
             e->imgs.resize((size_t) e->head.n_imgs);
             e->blocks.resize((size_t) e->head.n_blocks);
-            std::vector<Part> parts(3);
+            std::vector<Part> parts(4);
             parts[0] = {0, ids, ids->bytes, [&](uint64_t at, const uint8_t* p, uint64_t n) {
                             std::memcpy(reinterpret_cast<uint8_t*>(e->ids.data()) + at, p, n);
                             return true; }};
@@ -180,6 +186,9 @@ std::unique_ptr<ConversationStore::Entry> ConversationStore::index_file(const ba
                             return true; }};
             parts[2] = {0, refs, refs->bytes, [&](uint64_t at, const uint8_t* p, uint64_t n) {
                             std::memcpy(reinterpret_cast<uint8_t*>(e->blocks.data()) + at, p, n);
+                            return true; }};
+            parts[3] = {0, gen, gen->bytes, [&](uint64_t at, const uint8_t* p, uint64_t n) {
+                            std::memcpy(reinterpret_cast<uint8_t*>(&e->adapter_generation) + at, p, n);
                             return true; }};
             uint64_t read = 0;
             size_t bad = 0;
@@ -277,7 +286,8 @@ void ConversationStore::each_live_ids(bool cvec, const std::function<void(const 
 }
 
 ConversationStore::Match ConversationStore::best(const int32_t* prompt, size_t n,
-                                                 const std::vector<ConversationImageKey>& images, bool cvec) {
+                                                 const std::vector<ConversationImageKey>& images, bool cvec,
+                                                 uint64_t generation) {
     Match best;
     if (!open_ || n < 2) return best;
     std::lock_guard<std::mutex> lk(mu_);
@@ -285,7 +295,8 @@ ConversationStore::Match ConversationStore::best(const int32_t* prompt, size_t n
     uint64_t best_used = 0;
     for (size_t i = 0; i < entries_.size(); ++i) {
         const Entry& e = *entries_[i];
-        if (!e.mine || e.cvec != cvec || e.ids.empty()) continue;
+        // a conversation of another adapter generation is not a match: its K/V was computed under other weights
+        if (!e.mine || e.cvec != cvec || e.ids.empty() || e.adapter_generation != generation) continue;
         // the common prefix, in bulk first
         const size_t lim = std::min(e.ids.size(), n - 1);
         size_t common = 0;
@@ -315,23 +326,28 @@ ConversationStore::Match ConversationStore::best(const int32_t* prompt, size_t n
 }
 
 bool ConversationStore::holds(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& images,
-                              bool cvec) const {
+                              bool cvec, uint64_t generation) const {
     if (!open_) return false;
     const uint64_t key = key_of(ids, images, cvec);
     std::lock_guard<std::mutex> lk(mu_);
     for (const auto& e : entries_)
-        if (e->mine && e->key == key && e->ids == ids && e->imgs == images && e->cvec == cvec) return true;
+        if (e->mine && e->adapter_generation == generation && e->key == key && e->ids == ids &&
+            e->imgs == images && e->cvec == cvec)
+            return true;
     return false;
 }
 
-bool ConversationStore::holds_checkpoints(const std::vector<ConversationCheckpoint>& checks, bool cvec) const {
+bool ConversationStore::holds_checkpoints(const std::vector<ConversationCheckpoint>& checks, bool cvec,
+                                          uint64_t generation) const {
     if (!open_) return false;
     std::lock_guard<std::mutex> lk(mu_);
     for (const auto& c : checks) {
         const int64_t len = (int64_t) c.ids.size();
         if (len <= 0) return false;
         const auto covers = [&](const auto& e) {
-            if (!e->mine || e->cvec != cvec || e->ids.size() < c.ids.size()) return false;
+            if (!e->mine || e->cvec != cvec || e->adapter_generation != generation ||
+                e->ids.size() < c.ids.size())
+                return false;
             if (e->ids.size() != c.ids.size() && std::find(e->checks.begin(), e->checks.end(), len) == e->checks.end())
                 return false;
             return std::equal(c.ids.begin(), c.ids.end(), e->ids.begin()) &&
@@ -510,6 +526,21 @@ ConversationStore::Cleared ConversationStore::clear() {
     const uint64_t after = counted_bytes_locked();
     out.bytes = before > after ? before - after : 0;
     return out;
+}
+
+size_t ConversationStore::erase_generation(uint64_t generation) {
+    size_t erased = 0;
+    if (!open_) return erased;
+    std::lock_guard<std::mutex> lk(mu_);
+    DirLock dl(*this);
+    for (size_t i = entries_.size(); i-- > 0;) {
+        if (!entries_[i]->mine || entries_[i]->adapter_generation != generation) continue;
+        drop_locked(i);
+        ++erased;
+    }
+    gc_locked(0);
+    unlink_unread_locked();
+    return erased;
 }
 
 void ConversationStore::flush(const std::function<void()>& waiting) {

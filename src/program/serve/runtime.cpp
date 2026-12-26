@@ -266,7 +266,7 @@ void Runtime::start_guard() {
         (void) conversations->take_freed();   // the guard reclaims the heap below
         size_t to_disk = 0;
         for (auto& sc : conversations->take_spilled())
-            if (disk.enabled() && !disk_has(sc.live.ids, sc.live.imgs, sc.checkpoints, sc.cvec) &&
+            if (disk.enabled() && !disk_has(sc.live.ids, sc.live.imgs, sc.checkpoints, sc.cvec, sc.adapter_generation) &&
                 disk.put(std::move(sc), disk_queue_cap()))
                 ++to_disk;
         if (freed > 0)
@@ -331,10 +331,13 @@ void Runtime::forget_cache_generation(uint64_t generation) {
     }
     // Phase 5: the retired generation's conversations die with it.  Batch slots may hold them (tagged),
     // including preempted RAM state and partial reads; a checkpoint save in flight must be complete first.
+    // The disk tier's records of it go too: unreachable once retired (every match filters by generation), and
+    // the space they hold is the disk tier's to reclaim.
     ckd_finish();
     flush_lora_slots(generation);
     const size_t erased = conversations ? conversations->erase_generation(generation) : 0;
-    if (live_owner || erased) report_conversations();
+    const size_t erased_disk = disk.enabled() ? disk.erase_generation(generation) : 0;
+    if (live_owner || erased || erased_disk) report_conversations();
 }
 
 void Runtime::clear_conversation_cache() {
@@ -378,7 +381,7 @@ void Runtime::shed_if_low() {
         (void) conversations->take_freed();   // the guard reclaims the heap below
         size_t to_disk = 0;
         for (auto& sc : conversations->take_spilled())
-            if (disk.enabled() && !disk_has(sc.live.ids, sc.live.imgs, sc.checkpoints, sc.cvec) &&
+            if (disk.enabled() && !disk_has(sc.live.ids, sc.live.imgs, sc.checkpoints, sc.cvec, sc.adapter_generation) &&
                 disk.put(std::move(sc), disk_queue_cap()))
                 ++to_disk;
         if (freed > 0)
@@ -416,12 +419,13 @@ bool Runtime::admit_streamed(uint64_t need, basalt::core::ConversationFloor floo
     // what holds RAM beside the parked conversations: the K/V kept for the next park, the images on their way to disk
     (void) conversations->take_reuse();
     for (auto& sc : conversations->take_spilled())
-        if (!disk_has(sc.live.ids, sc.live.imgs, sc.checkpoints, sc.cvec)) disk.put(std::move(sc), disk_queue_cap());
+        if (!disk_has(sc.live.ids, sc.live.imgs, sc.checkpoints, sc.cvec, sc.adapter_generation))
+            disk.put(std::move(sc), disk_queue_cap());
     disk.flush(beat);
     const auto moved = basalt::core::conversation_cache_to_store(
         *conversations, disk, std::max<int64_t>(disk_min_floor(), o.conversation_cache_min_tokens),
         [&](const basalt::core::SavedConversation& c) {
-            return disk_has(c.live.ids, c.live.imgs, c.checkpoints, c.cvec);
+            return disk_has(c.live.ids, c.live.imgs, c.checkpoints, c.cvec, c.adapter_generation);
         },
         [&] {   // with what was just given up back at the OS
             (void) basalt::core::CheckpointBytes::allocator_type::release_pooled();
@@ -748,10 +752,11 @@ int Runtime::run_requests() {
 // Whether the disk tier needs no new copy of a conversation: it is short (below the disk's minimum, which
 // --conversation-cache-disk-min-tokens sets, or below --conversation-cache-min-tokens when that is higher),
 // or all its checkpoints are restorable. With no checkpoints, a recent copy of the live prefix suffices.
-bool Runtime::disk_has(const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs, const std::vector<ConvCheckpoint>& cks, bool cvec) {
+// Only a record of `generation` counts: another generation's conversation is not a copy of this one's.
+bool Runtime::disk_has(const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs, const std::vector<ConvCheckpoint>& cks, bool cvec, uint64_t generation) {
     if ((int64_t) ids.size() < std::max<int64_t>(disk_min_floor(), o.conversation_cache_min_tokens)) return true;
-    if (!cks.empty()) return disk.holds_checkpoints(cks, cvec);
-    const auto m = disk.best(ids.data(), ids.size(), imgs, cvec);
+    if (!cks.empty()) return disk.holds_checkpoints(cks, cvec, generation);
+    const auto m = disk.best(ids.data(), ids.size(), imgs, cvec, generation);
     return m.tokens > 0 && m.tokens + kDiskStaleTokens >= (int64_t) ids.size();
 }
 

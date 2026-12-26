@@ -103,6 +103,7 @@ bool SessionRuntime::write_from_session(const std::vector<int32_t>& ids, const s
     const int64_t positions = (int64_t) ids.size();
     basalt::core::SavedConversation head;   // the running state: the tokens and checkpoints are read where they are
     head.cvec = cvec;
+    head.adapter_generation = live_lora_generation;   // the write records the generation the cells are under, as capture() does
     try {
         if (const basalt::model::Result r = save_running_now(head.live.state_a, positions); !r.ok()) {
             e = r.message;
@@ -249,7 +250,7 @@ bool SessionRuntime::park_current(size_t held, int64_t kept) {
             return true;
         }
     }
-    const bool disk_wants = disk.enabled() && !disk_has(live, live_imgs, checks, cvec_cached);
+    const bool disk_wants = disk.enabled() && !disk_has(live, live_imgs, checks, cvec_cached, live_lora_generation);
     bool to_disk = !ram_on;
     if (to_disk && !disk_wants) return true;
     const int64_t positions = (int64_t) live.size();
@@ -391,7 +392,8 @@ bool SessionRuntime::park_current(size_t held, int64_t kept) {
     }
     report_conversations();
     for (auto& s : conversations->take_spilled())
-        if (!disk_has(s.live.ids, s.live.imgs, s.checkpoints, s.cvec)) disk.put(std::move(s), disk_queue_cap());
+        if (!disk_has(s.live.ids, s.live.imgs, s.checkpoints, s.cvec, s.adapter_generation))
+            disk.put(std::move(s), disk_queue_cap());
     release_park_heap();
     return true;
 }

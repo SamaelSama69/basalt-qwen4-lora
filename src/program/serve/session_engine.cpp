@@ -10,16 +10,19 @@ int SessionRuntime::init_before_input() {
         return 1;
     }
     if (!o.lora_root.empty()) {
-        if (!session().supports_lora() || o.conversation_cache_disk_mib) {
+        if (!session().supports_lora()) {
             basalt::log::error("basalt serve", "this start cannot isolate runtime LoRA");
             return 2;
         }
         // Single-active-generation batch mode (Phase 5): the solo-only "one request at a time" advertisement is
-        // replaced by the shared-generation line when batch slots exist.  The disk-cache disjunct stays: adapter
-        // namespaces are never persisted to the disk tier (its identity hash carries no generation).
-        basalt::log::info("basalt serve", "runtime LoRA: %s; disk reuse off; %s",
+        // replaced by the shared-generation line when batch slots exist.  The disk tier is generation-aware: every
+        // record carries the generation it was stored under and every match filters by it, so the tier may be on
+        // under runtime LoRA (opt-in, --conversation-cache-disk-mib): a conversation is never restored under a
+        // generation other than the one its K/V was computed under.
+        basalt::log::info("basalt serve", "runtime LoRA: %s; disk reuse %s; %s",
                           o.batch > 0 ? "one adapter generation shared by the batch slots; one generation is selected at a time"
                                       : "one request at a time",
+                          o.conversation_cache_disk_mib ? "keyed by adapter generation" : "off",
                           o.prompt_cache > 0 ? "memory prefixes isolated by adapter load" : "memory reuse off");
     }
     // one policy for the solo windows and one for the batch windows, whose rounds cost differently; --reproducible

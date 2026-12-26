@@ -265,6 +265,7 @@ ConversationSource image_source(const SavedConversation& img) {
     s.layer_lo = img.layer_lo;
     s.layer_hi = img.layer_hi;
     s.cvec = img.cvec;
+    s.adapter_generation = img.adapter_generation;
     s.ids = &img.live.ids;
     s.imgs = &img.live.imgs;
     for (const auto& c : img.checkpoints) s.checkpoints.push_back(&c);

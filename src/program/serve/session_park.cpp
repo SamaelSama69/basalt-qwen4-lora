@@ -11,13 +11,15 @@ size_t SessionRuntime::spill_to_disk(bool at_exit, size_t limit) {
     if (at_exit)
         while (conversations->size() > 0) {
             basalt::core::SavedConversation s = conversations->take(conversations->size() - 1);
-            if (disk_has(s.live.ids, s.live.imgs, s.checkpoints, s.cvec)) continue;
+            if (disk_has(s.live.ids, s.live.imgs, s.checkpoints, s.cvec, s.adapter_generation)) continue;
             disk.flush();   // each alone in the writer's queue, so none is lost to the ones ahead of it
             if (disk.put(std::move(s), disk_queue_cap())) ++written;
         }
     const auto floor = basalt::core::ConversationFloor::combine(
         basalt::core::ConversationFloor::exact((uint64_t) o.conversation_cache_min_free_mib << 20), disk_floor);
-    const auto spill = [&](const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs, const std::vector<ConvCheckpoint>& cks, bool cvec) {
+    // `generation`: the LoRA generation the conversation's cells are under (the live session's, or the slot's);
+    // what the disk tier is asked for a copy of is a record of it, as the write below records it
+    const auto spill = [&](const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs, const std::vector<ConvCheckpoint>& cks, bool cvec, uint64_t generation) {
         if (at_exit) disk.flush();   // one image in RAM at a time
         const int64_t positions = (int64_t) ids.size();
         const uint64_t snapshot = session().running_bytes() + session().cells_bytes(positions);
@@ -32,7 +34,7 @@ size_t SessionRuntime::spill_to_disk(bool at_exit, size_t limit) {
             if (!stored && !basalt::program::serve::park_asks_other_route(stored, refused_before)) return;
             if (stored) {
                 // between requests the caller goes on while one was written: only what it will not find to write again
-                if (at_exit || disk_has(ids, imgs, cks, cvec)) ++written;
+                if (at_exit || disk_has(ids, imgs, cks, cvec, generation)) ++written;
                 if (!at_exit)
                     basalt::log::info("basalt serve", "conversation cache: %zu tokens to disk between requests "
                                       "(written from the session in %.0f ms)", ids.size(),
@@ -54,15 +56,15 @@ size_t SessionRuntime::spill_to_disk(bool at_exit, size_t limit) {
     };
     const int active = active_;
     const bool slot0_cached = o.batch > 0 && !bs.empty() && bs[0].cached;
-    if (live_ok && !live.empty() && !slot0_cached && !disk_has(live, live_imgs, checks, cvec_cached)) {
+    if (live_ok && !live.empty() && !slot0_cached && !disk_has(live, live_imgs, checks, cvec_cached, live_lora_generation)) {
         set_active(0);
-        spill(live, live_imgs, checks, cvec_cached);
+        spill(live, live_imgs, checks, cvec_cached, live_lora_generation);
     }
     for (int b = 0; b < (int) bs.size() && written < limit; ++b) {
         BSlot& sl = bs[(size_t) b];
-        if (!sl.cached || sl.active || sl.partial || disk_has(sl.ids, sl.imgs, sl.checks, sl.cvec)) continue;
+        if (!sl.cached || sl.active || sl.partial || disk_has(sl.ids, sl.imgs, sl.checks, sl.cvec, sl.generation)) continue;
         set_active(b);
-        spill(sl.ids, sl.imgs, sl.checks, sl.cvec);
+        spill(sl.ids, sl.imgs, sl.checks, sl.cvec, sl.generation);
     }
     set_active(active);
     if (at_exit) disk.flush();
@@ -175,7 +177,8 @@ bool SessionRuntime::park_idle_slot(int b) {
             bytes = image.bytes();
             conversations->put_slot(std::move(image), std::max<size_t>(bs.size(), 1));
             for (auto& sc : conversations->take_spilled())
-                if (!disk_has(sc.live.ids, sc.live.imgs, sc.checkpoints, sc.cvec)) disk.put(std::move(sc), disk_queue_cap());
+                if (!disk_has(sc.live.ids, sc.live.imgs, sc.checkpoints, sc.cvec, sc.adapter_generation))
+                    disk.put(std::move(sc), disk_queue_cap());
             // the park's evictions and sheds freed host memory the allocator holds; hand it to the OS once
             // for the round, so an idle engine's RSS follows the parked set down without waiting for the
             // RAM guard's shed to notice (#2568)
@@ -194,8 +197,10 @@ bool SessionRuntime::park_idle_slot(int b) {
     }
     double& noted = b >= 0 ? bs[(size_t) b].park_noted : solo_park_noted;
     const double since = b >= 0 ? bs[(size_t) b].idle_busy : solo_idle_busy;
+    // the slot's conversation is under the slot's generation; the solo session's under the live one
+    const uint64_t park_generation = b >= 0 ? bs[(size_t) b].generation : live_lora_generation;
     bool on_disk = keep && !to_ram && disk.enabled() && positions >= disk_min_floor() &&
-                   disk_has(ids, imgs, cks, cvec);
+                   disk_has(ids, imgs, cks, cvec, park_generation);
     // RAM does not admit its image: the disk tier takes it from the session
     bool written = false;
     size_t written_bytes = 0;

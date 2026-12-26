@@ -199,7 +199,8 @@ bool SessionRuntime::pool_park(int b, bool yield, bool* failed) {
                                   (unsigned long long) ((lock.locked + lock.skipped) >> 20),
                                   (unsigned long long) (lock.skipped >> 20));
             for (auto& sc : conversations->take_spilled())
-                if (!disk_has(sc.live.ids, sc.live.imgs, sc.checkpoints, sc.cvec)) disk.put(std::move(sc), disk_queue_cap());
+                if (!disk_has(sc.live.ids, sc.live.imgs, sc.checkpoints, sc.cvec, sc.adapter_generation))
+                    disk.put(std::move(sc), disk_queue_cap());
             release_park_heap();
         } else {
             if (!e.empty()) basalt::log::warn("basalt serve", "KV pool: %s's idle conversation could not be captured (%s)", who.c_str(), e.c_str());
@@ -211,7 +212,9 @@ bool SessionRuntime::pool_park(int b, bool yield, bool* failed) {
     // floor, not the RAM tier's.
     const basalt::core::ConversationFloor guard = guard_park_floor();
     bool to_disk = false, written = false, beside_failed = false;
-    const bool stored = !to_ram && keep && disk.enabled() && disk_has(ids, imgs, cks, cvec);
+    // the slot's conversation is under the slot's generation; the solo session's under the live one
+    const uint64_t park_generation = b >= 0 ? bs[(size_t) b].generation : live_lora_generation;
+    const bool stored = !to_ram && keep && disk.enabled() && disk_has(ids, imgs, cks, cvec, park_generation);
     if (!to_ram && !stored && keep && disk.enabled() && tokens >= disk_min_floor()) {
         bool refused_before = false;
         if (session().streams_cells()) {

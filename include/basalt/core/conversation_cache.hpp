@@ -412,7 +412,8 @@ struct SavedConversation {
     // with a layer split, the later stages' own images, one per stage, in stage order
     std::vector<SavedConversation> stage_images;
     // Process-local owner of the whole image (live KV, running state and its checkpoint chain).
-    // Only the base model uses zero. Adapter namespaces are never persisted to the disk tier.
+    // Only the base model uses zero. Both tiers are generation-aware: the RAM cache filters parks by it, and the
+    // disk tier records it with the conversation (ConversationStore's kGen section) and matches only its own.
     uint64_t adapter_generation = 0;
 
     size_t bytes() const {

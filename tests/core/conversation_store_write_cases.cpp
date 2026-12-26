@@ -979,4 +979,100 @@ void xxh64_and_parallel_hash_parity() {
         CHECK(!fmt::hash_srcs(failing, stage, bad_hashes));
     }
 }
+
+// The generation tag's fail-closed reads: a file of the format before it (version 2, no generation section) is
+// dropped, never misread, and a generation's own bytes that do not check out drop the conversation with them -
+// a record whose generation cannot be trusted is not restored under any generation.
+void generation_format_guard(const std::string& dir, uint64_t id) {
+    namespace fmt = basalt::core::conversation_store_format;
+    std::string err;
+    std::vector<int32_t> ids(300);
+    for (size_t i = 0; i < ids.size(); ++i) ids[i] = (int32_t) (i * 23 + 7);
+    SavedConversation img = image(ids, {});
+    img.adapter_generation = 7;
+    const std::vector<int32_t> p = prompt_at(ids, ids.size());
+    {   // the file as written: the generation rides with it, and reads back as it was written
+        Store st;
+        CHECK(st.open(dir, id, 1ull << 30, err));
+        CHECK(st.write(source(img), err));
+        const auto m = st.best(p.data(), p.size(), {}, true, 7);
+        SavedConversation got;
+        CHECK(m.tokens == (int64_t) ids.size() && st.load(m, got, err) && got.adapter_generation == 7);
+        CHECK(st.best(p.data(), p.size(), {}, true, 0).tokens == 0);
+    }
+    {   // the same file's header re-stamped version 2, its hash re-made whole: a file of another format is dropped
+        const std::vector<std::string> names = files_of(dir, 0);
+        CHECK(names.size() == 1);
+        if (names.empty()) { remove_dir(dir); return; }
+        const std::string path = dir + "/" + names[0];
+        {
+            std::FILE* f = basalt::platform::open_file_utf8(path, "r+b");
+            CHECK(f != nullptr);
+            if (!f) { remove_dir(dir); return; }
+            fmt::Header h{};
+            if (std::fread(&h, 1, sizeof h, f) == sizeof h) {
+                h.version = 2;
+                h.header_hash = 0;
+                h.header_hash = conversation_store_hash(&h, sizeof h, 7);
+                basalt::platform::fseek64(f, 0, SEEK_SET);
+                std::fwrite(&h, 1, sizeof h, f);
+            }
+            std::fclose(f);
+        }
+        Store st;
+        CHECK(st.open(dir, id, 1ull << 30, err));
+        CHECK(st.stats().files == 0 && st.stats().dropped == 1);   // dropped, never read as a generation-0 record
+        uint64_t sz = 0;
+        CHECK(!basalt::platform::file_size(path, sz));
+    }
+    {   // one flipped byte of the generation's own payload: its block hash does not check out, and the
+        // conversation goes with the file that carries it
+        Store st;
+        CHECK(st.open(dir, id, 1ull << 30, err));
+        CHECK(st.write(source(img), err));
+        const std::vector<std::string> names = files_of(dir, 0);
+        CHECK(names.size() == 1);
+        if (names.empty()) { remove_dir(dir); return; }
+        const std::string path = dir + "/" + names[0];
+        uint64_t gen_off = 0;
+        bool found = false;
+        {
+            std::FILE* f = basalt::platform::open_file_utf8(path, "rb");
+            CHECK(f != nullptr);
+            if (f) {
+                fmt::Header h{};
+                std::vector<fmt::Section> tab;
+                if (std::fread(&h, 1, sizeof h, f) == sizeof h && h.n_sections > 0 && h.n_sections <= 100000) {
+                    tab.resize((size_t) h.n_sections);
+                    basalt::platform::fseek64(f, (int64_t) h.table_offset, SEEK_SET);
+                    if (std::fread(tab.data(), sizeof(fmt::Section), (size_t) h.n_sections, f) == (size_t) h.n_sections)
+                        for (const fmt::Section& s : tab)
+                            if (s.kind == fmt::kGen) { gen_off = s.offset; found = true; }
+                }
+                std::fclose(f);
+            }
+        }
+        CHECK(found);
+        if (!found) { remove_dir(dir); return; }
+        {
+            std::FILE* f = basalt::platform::open_file_utf8(path, "r+b");
+            CHECK(f != nullptr);
+            if (f) {
+                basalt::platform::fseek64(f, (int64_t) gen_off, SEEK_SET);
+                const int c = std::fgetc(f);
+                CHECK(c != EOF);
+                basalt::platform::fseek64(f, (int64_t) gen_off, SEEK_SET);
+                std::fputc(c ^ 0x5a, f);
+                std::fclose(f);
+            }
+        }
+        Store st2;
+        CHECK(st2.open(dir, id, 1ull << 30, err));
+        CHECK(st2.stats().files == 0 && st2.stats().dropped == 1);
+        CHECK(st2.best(p.data(), p.size(), {}, true, 7).tokens == 0);
+        uint64_t sz = 0;
+        CHECK(!basalt::platform::file_size(path, sz));
+    }
+    remove_dir(dir);
+}
 }  // namespace conversation_store_test

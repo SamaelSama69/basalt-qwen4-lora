@@ -27,7 +27,9 @@ def main():
             cmd = [sys.argv[1], "qwen4exp", *common, *args.split()]
             result = subprocess.run(cmd, check=True, text=True, capture_output=True)
             rows = set(result.stdout.splitlines())
-            for key, value in [("prompt_cache", expected), ("conversation_cache_disk_mib", 0),
+            # The disk tier is generation-aware (its records carry the generation they were stored under and every
+            # match filters by it), so the requested --conversation-cache-disk-mib stands under runtime LoRA.
+            for key, value in [("prompt_cache", expected), ("conversation_cache_disk_mib", 32),
                                ("qwen4exp.lora_vram_mib", 0),
                                ("conversation_cache_mib", 16 if expected else 0),
                                ("conversation_cache_prefault_mib", 4 if expected else 0)]:

@@ -430,7 +430,9 @@ public:
         return "auto";
     }
     basalt::core::ConversationFloor disk_floor{};
-    bool disk_has(const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs, const std::vector<ConvCheckpoint>& cks, bool cvec);
+    /// Whether the disk tier already holds this conversation under `generation` (the LoRA generation its K/V is
+    /// under; 0: the base model): a record of another generation is not a copy of it, even with the same tokens.
+    bool disk_has(const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs, const std::vector<ConvCheckpoint>& cks, bool cvec, uint64_t generation);
     int64_t pp_total{};
     int64_t pp_from{};
     int64_t pp_next_check{};

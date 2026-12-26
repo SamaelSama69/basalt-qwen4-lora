@@ -380,8 +380,6 @@ std::optional<int> parse_options(int argc, char** argv, CommonOptions& o, const 
             basalt::log::error("basalt", "--lora-root needs --serve and an absolute directory");
             return 2;
         }
-        // Generation keys are local to this process. Never open a persistent tier, even for base.
-        o.conversation_cache_disk_mib = 0;
         // A direct one-token window has no draft history. Speculative reuse is
         // experimental: require a named, supported drafter and an explicit budget.
         // Never infer that an auto-picked drafter is safe from the pack alone.

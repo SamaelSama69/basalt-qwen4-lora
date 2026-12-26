@@ -504,4 +504,90 @@ void fp16_pooled_rows(const std::string& dir) {
     check_at(got, 5003, src.checkpoints[1]);
     CHECK(st.stats().files == 1);
 }
+
+// The generation tag: a conversation's record carries the LoRA generation its K/V was computed under, and every
+// match reads only its own generation's records - a base conversation is never a match for an adapter's request
+// and the other way round, whatever the tokens.  A load carries the generation its record is under; the tag comes
+// back from the files after a restart, and out of the write queue before it.
+void generation_tagging(const std::string& dir, uint64_t id) {
+    std::string err;
+    const auto ids_of = [](size_t n, int salt) {
+        std::vector<int32_t> v(n);
+        for (size_t i = 0; i < v.size(); ++i) v[i] = (int32_t) (i * 19 + (size_t) salt);
+        return v;
+    };
+    const std::vector<int32_t> base_ids = ids_of(9001, 1), gen_ids = ids_of(9001, 2);
+    SavedConversation base = image(base_ids, {1000});
+    SavedConversation gen5 = image(gen_ids, {1000});
+    gen5.adapter_generation = 5;
+    const std::vector<int32_t> pb = prompt_at(base_ids, base_ids.size()), pg = prompt_at(gen_ids, gen_ids.size());
+    {
+        Store st;
+        CHECK(st.open(dir, id, 1ull << 30, err));
+        CHECK(st.put(SavedConversation(base), 1ull << 30));
+        CHECK(st.put(SavedConversation(gen5), 1ull << 30));
+        st.flush();
+        CHECK(st.stats().written == 2);
+        // holds(): each generation holds only its own conversation; the default (0) is the base's generation
+        CHECK(st.holds(base_ids, {}, true, 0) && !st.holds(base_ids, {}, true, 5));
+        CHECK(st.holds(gen_ids, {}, true, 5) && !st.holds(gen_ids, {}, true, 0));
+        CHECK(st.holds(base_ids, {}, true) && st.holds(gen_ids, {}, true, 5));
+        // holds_checkpoints() likewise
+        CHECK(st.holds_checkpoints(base.checkpoints, true, 0) && !st.holds_checkpoints(base.checkpoints, true, 5));
+        CHECK(st.holds_checkpoints(gen5.checkpoints, true, 5) && !st.holds_checkpoints(gen5.checkpoints, true, 0));
+        // best(): each generation's prompt matches only its own conversation
+        const auto mb = st.best(pb.data(), pb.size(), {}, true, 0);
+        CHECK(mb.tokens == (int64_t) base_ids.size());
+        CHECK(st.best(pb.data(), pb.size(), {}, true, 5).tokens == 0);
+        const auto mg = st.best(pg.data(), pg.size(), {}, true, 5);
+        CHECK(mg.tokens == (int64_t) gen_ids.size());
+        CHECK(st.best(pg.data(), pg.size(), {}, true, 0).tokens == 0);
+        // a load carries the generation its record is under
+        SavedConversation got;
+        CHECK(st.load(mb, got, err) && got.adapter_generation == 0 && same_kv(got.kv, base.kv));
+        CHECK(st.load(mg, got, err) && got.adapter_generation == 5 && same_kv(got.kv, gen5.kv));
+    }
+    {   // after a restart: the tags come from the files
+        Store st;
+        CHECK(st.open(dir, id, 1ull << 30, err));
+        CHECK(st.stats().files == 2);
+        CHECK(st.holds(base_ids, {}, true, 0) && !st.holds(base_ids, {}, true, 5));
+        const auto mg = st.best(pg.data(), pg.size(), {}, true, 5);
+        SavedConversation got;
+        CHECK(mg.tokens == (int64_t) gen_ids.size() && st.load(mg, got, err));
+        CHECK(got.adapter_generation == 5 && same_kv(got.kv, gen5.kv));
+    }
+    remove_dir(dir);
+    {   // the write queue: a queued image's generation reaches the read out of it, before any file exists
+        Store st;
+        CHECK(st.open(dir + "-q", id, 1ull << 30, err));
+        SavedConversation q = image(gen_ids, {1000});
+        q.adapter_generation = 9;
+        CHECK(st.put(SavedConversation(q), 1ull << 30));
+        const std::vector<int32_t> pq = prompt_at(gen_ids, gen_ids.size());
+        const auto m = st.best(pq.data(), pq.size(), {}, true, 9);
+        SavedConversation got;
+        CHECK(m.tokens == (int64_t) gen_ids.size() && st.load(m, got, err) && got.adapter_generation == 9);
+        CHECK(st.best(pq.data(), pq.size(), {}, true, 0).tokens == 0);
+        CHECK(!st.holds(gen_ids, {}, true, 0));
+        remove_dir(dir + "-q");
+    }
+    {   // erase_generation(): a retired generation's conversations go, the others stay
+        Store st;
+        CHECK(st.open(dir + "-erase", id, 1ull << 30, err));
+        CHECK(st.put(SavedConversation(base), 1ull << 30));
+        SavedConversation gen5b = image(gen_ids, {1000});
+        gen5b.adapter_generation = 5;
+        CHECK(st.put(SavedConversation(gen5b), 1ull << 30));
+        st.flush();
+        CHECK(st.erase_generation(5) == 1);
+        CHECK(st.stats().files == 1);
+        CHECK(st.holds(base_ids, {}, true, 0));
+        CHECK(!st.holds(gen_ids, {}, true, 5) && st.best(pg.data(), pg.size(), {}, true, 5).tokens == 0);
+        // the retired generation's file is gone from the directory
+        const std::vector<std::string> left = files_of(dir + "-erase", 0);
+        CHECK(left.size() == 1);
+        remove_dir(dir + "-erase");
+    }
+}
 }  // namespace conversation_store_test

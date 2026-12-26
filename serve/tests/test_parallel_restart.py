@@ -79,7 +79,7 @@ class RestartRaces(unittest.TestCase):
         e.alive = lambda: True
         e.eos_ids = lambda: set()
         e._hold_prompt = lambda ids, emb: (1, len(ids))
-        e._meet = lambda handle, born: ([0, 0], set())
+        e._meet = lambda handle, born, gen=0: ([0, 0], set())
 
         calls = [0]
 
@@ -158,7 +158,7 @@ class RestartRaces(unittest.TestCase):
         e.eos_ids = lambda: set()
         e._hold_prompt = lambda ids, emb: (1, len(ids))
 
-        def fake_meet(handle, born):
+        def fake_meet(handle, born, gen):
             meet_calls[0] += 1
             return ([0, 0] if meet_calls[0] == 1 else [0, 50]), set()
 
@@ -560,7 +560,7 @@ class ConcurrencyLifecycleResources(unittest.TestCase):
         e._send = sent.append
         e.alive = lambda: True
         e.eos_ids = lambda: set()
-        e._meet = lambda handle, born: ([0, 0], set())
+        e._meet = lambda handle, born, gen=0: ([0, 0], set())
 
         def fake_take_control(cancel, prompt_size, after_epoch=None):
             e.ctl.acquire()
@@ -726,13 +726,13 @@ class ConcurrencyLifecycleResources(unittest.TestCase):
         # 3) _drain_control() / _meet() timeout kills still-alive child
         e, killed = make_hung()
         with self.assertRaises(EngineSilent):
-            e._meet(1, born=1)
+            e._meet(1, born=1, gen=0)
         self.assertEqual(killed, ["kill", "wait"])
         self.assertTrue(e.ended)
 
         # 4) batch slot loop (slot_q.get) silence watchdog clears slot_busy and kills child
         e, killed = make_hung()
-        e._meet = lambda handle, born: ([0, 0], set())
+        e._meet = lambda handle, born, gen=0: ([0, 0], set())
 
         def fake_control(cancel, on_tok, **kw):
             on_tok(42)
@@ -781,7 +781,7 @@ class ConcurrencyLifecycleResources(unittest.TestCase):
         e._yielded = None
         e.proc = SimpleNamespace(poll=lambda: None, stdin=io.StringIO())
         e.eos_ids = lambda: {257}
-        e._meet = lambda handle, born: ([0, 0], set())
+        e._meet = lambda handle, born, gen=0: ([0, 0], set())
 
         run = [0]
 

@@ -213,12 +213,15 @@ while True:
             open(args[args.index("--log") + 1] + ".free", "a").write("PFREE\n")
         continue
     if line.startswith("PMATCH "):
-        if "--pmatch-err" in args:   # as the real engine under runtime LoRA: the matcher wire has no generation
-            print("ERR PMATCH is unavailable with runtime LoRA", flush=True)
-            continue
-        pids = prompts[int(line.split()[1])]
+        # item 2: the wire is "PMATCH <handle> <gen>". The fake's slots carry no generation tag, so matching
+        # ignores gen's value here (generation filtering is engine-side, covered by C++ tests + real-engine
+        # gates); parsing it pins that Python sends the generation - a two-token PMATCH would IndexError here.
+        pm = line.split()
+        handle = int(pm[1])
+        _gen = int(pm[2])   # the <gen> argument is required on the wire now (item 2)
+        pids = prompts[handle]
         pairs = " ".join(f"{match(b, pids)}:{len(held_slot.get(b, []))}" for b in range(fit))
-        print(f"PMATCH {line.split()[1]} {pairs}".rstrip(), flush=True)
+        print(f"PMATCH {handle} {pairs}".rstrip(), flush=True)
         continue
     if lora_mode and line.startswith("LORA "):   # Phase 5: LOAD/UNLOAD between requests
         f = line.split()
@@ -375,7 +378,7 @@ os._exit(0)
 class BatchLoRA(unittest.TestCase):
     """The real ProcessEngine and Service over HTTP, the batch+LoRA fake behind them."""
 
-    def start(self, slots=4, holdme=False, pmatch_err=False):
+    def start(self, slots=4, holdme=False):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name) / "adapters"
@@ -391,8 +394,6 @@ class BatchLoRA(unittest.TestCase):
                  "--log", str(self.log)]
         if holdme:
             extra.append("--holdme")
-        if pmatch_err:
-            extra.append("--pmatch-err")
         real = subprocess.Popen
         with mock.patch.object(subprocess, "Popen",
                                lambda cmd, **kw: real([sys.executable, str(script), *cmd[1:]], **kw)):
@@ -501,12 +502,13 @@ class BatchLoRA(unittest.TestCase):
         self.call(UNLOAD, {"lora_name": "A"})                      # detaches (selected=0) and drops the entry
         self.assertEqual(self.chat()["choices"][0]["message"]["content"], "ok, done.")   # the base reply
 
-    def test_keyed_batch_chat_never_sends_pmatch(self):
-        # The real engine refuses PMATCH under runtime LoRA (its wire carries no generation). The Python
-        # batch layer must skip slot matching entirely (zero meet), never sending the command - if it sent
-        # PMATCH, the fake's ERR would fail this keyed chat. (Live-found 2026-12-26: solo and batch LoRA
-        # both 500'd with "PMATCH is unavailable with runtime LoRA" on the real engine.)
-        self.start(pmatch_err=True)
+    def test_keyed_batch_chat_sends_pmatch_with_generation(self):
+        # item 2: PMATCH is generation-aware now - the Python batch layer sends "PMATCH <handle> <gen>" under
+        # runtime LoRA (the wire carries the request's generation; the engine's matcher skips slots tagged for a
+        # different generation). The fake parses gen (fails if Python forgot it) and answers with matches, so keyed
+        # chat succeeds. This INVERTS the old "never send PMATCH" pin, which was for the pre-item-2 engine that
+        # refused PMATCH under LoRA ("PMATCH is unavailable with runtime LoRA").
+        self.start()
         self.call(LOAD, {"lora_name": "A"})
         self.assertEqual(self.chat(lora="A")["choices"][0]["message"]["content"], "A")
         self.assertEqual(self.chat(lora="A")["choices"][0]["message"]["content"], "A")   # second turn too

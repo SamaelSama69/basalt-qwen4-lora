@@ -91,22 +91,22 @@ void test_slot_meets_turn() {
     };
 
     // 1. Text prompt continuing from turn checkpoint (4 < 6): only slot 0 gets turn=true
-    auto m = rt.slot_meets({1, 2, 3, 4, 9}, /*media=*/false);
+    auto m = rt.slot_meets({1, 2, 3, 4, 9}, /*media=*/false, /*gen=*/0);
     CHECK(m.size() == 3);
     CHECK(m[0].match == 4 && m[0].held == 6 && m[0].turn);
     CHECK(m[1].match == 4 && m[1].held == 6 && !m[1].turn);
     CHECK(m[2].match == 2 && m[2].held == 6 && !m[2].turn);
 
     // 2. Media prompt with the same prefix: turn must stay false
-    auto mm = rt.slot_meets({1, 2, 3, 4, 9}, /*media=*/true);
+    auto mm = rt.slot_meets({1, 2, 3, 4, 9}, /*media=*/true, /*gen=*/0);
     CHECK(mm[0].match == 4 && mm[0].held == 6 && !mm[0].turn);
 
     // 3. Root-only match (2 < 4): turn must stay false
-    auto mr = rt.slot_meets({1, 2, 9}, /*media=*/false);
+    auto mr = rt.slot_meets({1, 2, 9}, /*media=*/false, /*gen=*/0);
     CHECK(mr[0].match == 2 && mr[0].held == 6 && !mr[0].turn);
 
     // 4. Full match (match == held == 6): turn is false (already a full cover)
-    auto mf = rt.slot_meets({1, 2, 3, 4, 5, 6, 9}, /*media=*/false);
+    auto mf = rt.slot_meets({1, 2, 3, 4, 5, 6, 9}, /*media=*/false, /*gen=*/0);
     CHECK(mf[0].match == 6 && mf[0].held == 6 && !mf[0].turn);
 }
 
@@ -128,17 +128,46 @@ void test_slot_meets_stride() {
     const std::vector<int32_t> other{1, 2, 3, 4, 8, 9}, first{1, 2, 3, 4, 5, 6, 7, 8};
     rt.bs.resize(2);
     hold(rt.bs[0]);
-    auto m = rt.slot_meets(other, /*media=*/false);
+    auto m = rt.slot_meets(other, /*media=*/false, /*gen=*/0);
     CHECK(m[0].match == 2 && m[0].held == 7 && !m[0].turn);   // the shared system prompt only
     CHECK(m[1].match == 0 && m[1].held == 0);
-    m = rt.slot_meets(first, /*media=*/false);
+    m = rt.slot_meets(first, /*media=*/false, /*gen=*/0);
     CHECK(m[0].match == 7);   // back to the first version: its own slot, whole
 
     TestRuntime one(opts, model_file, err_s, nv, pv);
     one.bs.resize(1);
     hold(one.bs[0]);
-    m = one.slot_meets(other, /*media=*/false);
+    m = one.slot_meets(other, /*media=*/false, /*gen=*/0);
     CHECK(m[0].match == 4 && !m[0].turn);
+}
+
+// Item 2: the generation filter - a slot whose idle conversation is tagged for a DIFFERENT LoRA
+// generation is never offered a match (match 0, turn false), but `held` stays the honest idle-conversation
+// size so the caller's slot_held correction still works. The matching generation sees the normal match.
+void test_slot_meets_generation() {
+    basalt::program::CommonOptions opts{};
+    basalt::core::ModelFile model_file{};
+    std::string err_s{};
+    int64_t nv = 0;
+    std::optional<basalt::program::grammar::PackVocab> pv{};
+    TestRuntime rt(opts, model_file, err_s, nv, pv);
+    rt.bs.resize(2);
+    // Two slots hold the same conversation shape, tagged with different generations.
+    for (int b = 0; b < 2; ++b) {
+        rt.bs[b].cached = true;
+        rt.bs[b].generation = (uint64_t) (b + 1);   // slot 0 -> gen 1, slot 1 -> gen 2
+        rt.bs[b].ids = {1, 2, 3, 4, 5, 6};
+        rt.bs[b].checks = {make_cp(ConvCheckpoint::kRoot, {1, 2}),
+                           make_cp(ConvCheckpoint::kTurnEnd, {1, 2, 3, 4})};
+    }
+    // gen-1 request: slot 0 (gen 1) takes the normal turn match; slot 1 (gen 2) is filtered out.
+    auto m = rt.slot_meets({1, 2, 3, 4, 9}, /*media=*/false, /*gen=*/1);
+    CHECK(m[0].match == 4 && m[0].held == 6 && m[0].turn);
+    CHECK(m[1].match == 0 && m[1].held == 6 && !m[1].turn);
+    // gen-2 request: the mirror.
+    auto m2 = rt.slot_meets({1, 2, 3, 4, 9}, /*media=*/false, /*gen=*/2);
+    CHECK(m2[0].match == 0 && m2[0].held == 6 && !m2[0].turn);
+    CHECK(m2[1].match == 4 && m2[1].held == 6 && m2[1].turn);
 }
 
 // The strides are what the pool gives up, a park sets aside and a yield moves, and nothing goes while a write reads the chains.
@@ -222,6 +251,7 @@ void test_trim_waits_for_read() {
 int main() {
     test_slot_meets_turn();
     test_slot_meets_stride();
+    test_slot_meets_generation();
     test_stride_room();
     test_trim_waits_for_read();
     if (g_fail) return 1;

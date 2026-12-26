@@ -7,7 +7,7 @@ import time
 from serve.api.logprobs import parse_line as logprob_line, token as logprob_token
 from serve.engine.errors import EngineDied
 from serve.engine.process_control import DeadlinePassed, ProgressDeadline, ProgressPump, _NO_LINE
-from serve.lora import engine_key as lora_key
+from serve.lora import engine_key as lora_key, bound_generation
 from serve.prompt import PromptText, room_error
 
 
@@ -70,7 +70,7 @@ class EngineBatch:
                 meet, epoch, turns = [], [], set()
             if match and (not meet or epoch != self.slot_epoch):
                 snap = list(self.slot_epoch)
-                meet, turns = self._meet(handle, self.gen)
+                meet, turns = self._meet(handle, self.gen, bound_generation(sampling))
                 epoch = snap
 
         def gen_keys() -> str:      # a run that continues after tokens were generated tells the grammar where the prompt ends

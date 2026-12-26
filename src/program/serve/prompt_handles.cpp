@@ -12,13 +12,22 @@ const std::vector<int32_t>* Runtime::idle_ids(int b) const {
     return bs[(size_t) b].cached && !bs[(size_t) b].ids.empty() ? &bs[(size_t) b].ids : nullptr;
 }
 
-std::vector<Runtime::SlotMeet> Runtime::slot_meets(const std::vector<int32_t>& prompt, bool media) const {
+std::vector<Runtime::SlotMeet> Runtime::slot_meets(const std::vector<int32_t>& prompt, bool media, uint64_t gen) const {
     std::vector<SlotMeet> out(bs.size());
     const auto bytes = [this](int32_t id) { return token_bytes(id); };
     for (size_t b = 0; b < bs.size(); ++b) {
         const std::vector<int32_t>* h = idle_ids((int) b);
         if (h == nullptr) continue;
         out[b].held = (int64_t) h->size();
+        // Generation filter (item 2): a slot whose idle conversation belongs to a DIFFERENT LoRA generation
+        // cannot continue this request's prompt, so it is not offered a match (that would rank a slot that
+        // cannot resume, and could evict another session's conversation on a false match). Effective
+        // generation: slot 0 beside a solo session carries that session's (live_lora_generation); else the
+        // slot's own tag. `held` above stays honest (the idle-conversation size) so the caller's slot_held
+        // correction still works. The skip precedes the checkpoint-promotion loop and the turn computation.
+        const uint64_t slot_gen = (b == 0 && slot0_solo() && live_ok && !live.empty())
+                                      ? live_lora_generation : bs[b].generation;
+        if (slot_gen != gen) continue;
         const int64_t n = (int64_t) prompt.size();
         const int64_t shared = shared_start(prompt.data(), n, h->data(), (int64_t) h->size());
         int64_t match = slot_cover(prompt.data(), n, h->data(), (int64_t) h->size(), shared,
@@ -75,7 +84,8 @@ void Runtime::take_prompt_ids(const std::string& cmd) {
 }
 
 void Runtime::prompt_command(const std::string& cmd) {
-    const uint64_t handle = std::strtoull(cmd.c_str() + 6, nullptr, 10);
+    char* hend = nullptr;
+    const uint64_t handle = std::strtoull(cmd.c_str() + 6, &hend, 10);
     if (cmd.rfind("PFREE ", 0) == 0) {
         std::lock_guard<std::mutex> lk(gent_mu);
         const auto it = prompts.find(handle);
@@ -95,6 +105,9 @@ void Runtime::prompt_command(const std::string& cmd) {
         if (it != prompts.end()) prompts.erase(it);
         return;
     }
+    // PMATCH <handle> <generation> (item 2): the LoRA generation the matcher filters slots by. An absent
+    // generation (the old two-token wire) parses to 0 - the base.
+    const uint64_t gen = std::strtoull(hend, nullptr, 10);
     HeldPrompt p;
     {
         std::lock_guard<std::mutex> lk(gent_mu);
@@ -107,7 +120,7 @@ void Runtime::prompt_command(const std::string& cmd) {
         p = it->second;
     }
     std::string reply = "PMATCH " + std::to_string((unsigned long long) handle);
-    for (const SlotMeet& m : slot_meets(p.ids, p.media))
+    for (const SlotMeet& m : slot_meets(p.ids, p.media, gen))
         reply += " " + std::to_string((long long) m.match) + ":" + std::to_string((long long) m.held) +
                  (m.turn ? ":turn" : "");
     std::printf("%s\n", reply.c_str());

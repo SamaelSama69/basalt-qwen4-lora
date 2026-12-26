@@ -119,7 +119,7 @@ class ParallelSlots(test_parallel.ParallelCase):
         nxt = a + first[:-1] + [10, 11]
         handle, n = self.engine._hold_prompt(nxt, None)
         with self.engine.ctl:
-            meet, _ = self.engine._meet(handle, self.engine.gen)
+            meet, _ = self.engine._meet(handle, self.engine.gen, 0)
         self.engine._send(f"PFREE {handle}")
         self.assertEqual(n, len(nxt))
         covered = [b for b, m in enumerate(meet) if m]
@@ -164,7 +164,7 @@ class ParallelSlots(test_parallel.ParallelCase):
         handle, _ = e._hold_prompt(prompt + list(b"ok, done.") + [10], None)
         try:
             with e.ctl:
-                match, _ = e._meet(handle, e.gen)
+                match, _ = e._meet(handle, e.gen, 0)
         finally:
             e._send(f"PFREE {handle}")
         self.assertEqual(match[slot], len(prompt) + len(b"ok, done."))

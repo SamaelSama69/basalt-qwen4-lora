@@ -352,14 +352,11 @@ Flow Runtime::dispatch() {
         if (!batch_on()) stats_peer_slots();
         return Flow::next;
     }
-    // The slot matcher has no generation on its wire. Never expose a previous adapter's
-    // match or prefix length. The solo server uses only the bound GEN/GENT path.
-    if (!o.lora_root.empty() && line.rfind("PMATCH ", 0) == 0) {
-        std::printf("ERR PMATCH is unavailable with runtime LoRA\n");
-        std::fflush(stdout);
-        return Flow::next;
-    }
-    if (line.rfind("PMATCH ", 0) == 0 || line.rfind("PFREE ", 0) == 0) {   // a prompt held by handle, between requests and windows
+    // PMATCH <handle> <generation> | PFREE <handle>: a prompt held by handle, between requests and windows.
+    // The slot matcher is generation-aware (item 2): the pending request's LoRA generation rides the wire, and
+    // slot_meets skips slots tagged for a different generation, so a match never names a previous adapter's
+    // prefix. An absent generation defaults to 0 (the base). The runtime-LoRA refusal is gone.
+    if (line.rfind("PMATCH ", 0) == 0 || line.rfind("PFREE ", 0) == 0) {
         prompt_command(line);
         return Flow::next;
     }

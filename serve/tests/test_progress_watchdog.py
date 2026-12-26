@@ -478,7 +478,7 @@ class BatchReaderTest(unittest.TestCase):
         e.alive = lambda: True
         e.eos_ids = lambda: set()
         e._hold_prompt = lambda ids, emb: (1, len(ids))
-        e._meet = lambda handle, born: ([0], set())
+        e._meet = lambda handle, born, gen=0: ([0], set())
         e.proc = mock.Mock()
         e.last = None
         e._note_bdone = lambda *a, **k: None

@@ -332,16 +332,13 @@ class EngineSlots:
         except (IndexError, ValueError):
             raise EngineError(f"the engine's reply to a prompt was not understood: {line}") from None
 
-    def _meet(self, handle: int, born: int) -> tuple[list[int], set[int]]:
+    def _meet(self, handle: int, born: int, gen: int) -> tuple[list[int], set[int]]:
         """The tokens each slot covers and the slots whose latest turn this prompt keeps. The caller holds the
-        control lines. The engine's counts of what each idle slot holds also correct ours."""
-        if getattr(self, "info", {}).get("lora") == 1:
-            # Runtime LoRA: the engine refuses PMATCH (the slot matcher wire carries no generation, so a match
-            # could name a previous adapter's prefix). v1 batch LoRA skips slot matching entirely - placement
-            # falls back to session ownership / held-count / LRU, and the engine's generation-keyed restore
-            # validates any reuse. Correctness over placement: no match is ever offered across generations.
-            return [0] * self.batch, set()
-        self._send(f"PMATCH {handle}")
+        control lines. The engine's counts of what each idle slot holds also correct ours. `gen` is the request's
+        LoRA generation (0 = base): it rides the wire (PMATCH <handle> <gen>) so the engine's matcher skips slots
+        tagged for a different generation (item 2) - no match is ever offered across generations, and the placement
+        intelligence (prefix reuse under runtime LoRA) is kept rather than skipped."""
+        self._send(f"PMATCH {handle} {gen}")
         line = self._drain_control("PMATCH", born=born)
         if line is None:
             raise EngineDied(f"the engine stopped unexpectedly (exit code {self.exit_code()})")

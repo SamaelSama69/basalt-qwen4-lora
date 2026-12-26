@@ -64,6 +64,13 @@ def engine_key(engine, sampling) -> str:
     return f" lora={binding.generation}"
 
 
+def bound_generation(sampling) -> int:
+    """The LoRA generation a request's binding pins; 0 when the request carries no adapter (the base). The batch
+    slot matcher's wire carries it (PMATCH <handle> <gen>) so the engine skips slots tagged for another generation."""
+    b = (sampling or {}).get(REQUEST_KEY)
+    return b.generation if b is not None else 0
+
+
 class Registry:
     """One registry per service. The lock protects name changes and pins; only changes acquire the FIFO,
     always before this lock. The engine executes the change or refuses it before the directory is updated."""

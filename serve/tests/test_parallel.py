@@ -408,7 +408,7 @@ class GiveWayCancel(unittest.TestCase):
         e.alive = lambda: True
         e.eos_ids = lambda: set()
         e._hold_prompt = lambda ids, emb: (1, len(ids))
-        e._meet = lambda handle, born: ([0, 0], set())
+        e._meet = lambda handle, born, gen=0: ([0, 0], set())
 
         def take_control(cancel, prompt_size, after_epoch=None):
             e.ctl.acquire()
@@ -870,7 +870,7 @@ class SessionAffinity(PickSlot):
         e._send = lambda line: None
         # The same length can be the latest turn of one slot and a shared system prompt of another.
         e._drain_control = lambda *a, **kw: "PMATCH 1 1216:1400 0:0 1216:7000:turn"
-        meet, turns = e._meet(1, born=1)
+        meet, turns = e._meet(1, born=1, gen=0)
         self.assertEqual(e.pick_slot(meet, 1250, "s", turns=turns), 2)
         self.assertEqual(e.slot_held, [1400, 0, 7000])
         self.assertEqual(e.pick_slot(meet, 1250, "other", turns=turns), 1)
@@ -885,11 +885,11 @@ class SessionAffinity(PickSlot):
         e.claim_slot(0, "s")
         e._send = lambda line: None
         e._drain_control = lambda *a, **kw: "PMATCH 1 584157:585600 0:0 0:0"
-        meet, turns = e._meet(1, born=1)
+        meet, turns = e._meet(1, born=1, gen=0)
         self.assertEqual(e.pick_slot(meet, 587182, "s", turns=turns), 1)
         # the engine marks the slot's turn when the prompt keeps the chain's anchor (the user turn's end): it stays
         e._drain_control = lambda *a, **kw: "PMATCH 1 584157:585600:turn 0:0 0:0"
-        meet_t, turns_t = e._meet(1, born=1)
+        meet_t, turns_t = e._meet(1, born=1, gen=0)
         self.assertEqual(e.pick_slot(meet_t, 587182, "s", turns=turns_t), 0)
         self.assertIsNone(e.slot_choice_note(0, meet_t, 587182, "s", turns_t))
         note = e.slot_choice_note(1, meet, 587182, "s", turns)

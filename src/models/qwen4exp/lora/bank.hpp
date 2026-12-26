@@ -32,6 +32,7 @@ public:
     bool activate(std::uint64_t generation, std::string& err);
     bool deactivate(std::uint64_t generation, std::string& err);
     bool is_active(std::uint64_t generation) const;
+    bool is_loaded(std::uint64_t generation) const { return entries_.count(generation) != 0; }
     const std::vector<std::uint64_t>& active_set() const { return active_; }
     /// The generation currently bound engine-wide (0 = base). Request binds validate against this under
     /// single-active-generation batch mode: a same-generation select is a no-op (safe mid-batch), any

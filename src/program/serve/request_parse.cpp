@@ -327,7 +327,14 @@ Flow Request::parse() {
         // refused while slots decode (the arena rewrite must not race an in-flight replay), allowed once
         // drained.
         const uint64_t selected = runtime_.slot_session(0).lora_generation();
-        if (runtime_.o.batch > 1 && selected != req_lora) {
+        // Item 5 multi-select: a keyed request for a LOADED generation that differs from the
+        // engine-wide selection COEXISTS - activate it (its factors are resident; every window
+        // publishes its generation's table, stream-ordered) instead of switching engine-wide.
+        // No busy-gate is owed: the publish is per window, and the slot's generation tag drives
+        // it.  Single-load engines never take this path (their req_lora is either the selection
+        // - a no-op select - or not loaded, which stays the legacy refusal).
+        const bool multi = req_lora != 0 && req_lora != selected && runtime_.slot_session(0).lora_loaded(req_lora);
+        if (runtime_.o.batch > 1 && selected != req_lora && !multi) {
             if (req_lora == 0 && !geni) {
                 std::printf("ERR lora: batch mode runs one adapter generation (generation %llu is selected); "
                             "a text request without a lora key would run the base model - send the key, or "
@@ -341,7 +348,13 @@ Flow Request::parse() {
             }
         }
         std::string error;
-        if (!runtime_lora::bind_request(runtime_.slot_session(0), runtime_, req_lora, error)) {
+        if (multi) {
+            if (!runtime_.slot_session(0).activate_lora(req_lora, error)) {
+                std::printf("ERR lora: %s\n", runtime_lora::reason(error).c_str());
+                return Flow::next;
+            }
+            runtime_.select_cache_generation(req_lora);   // pins the request's generation (stamps + cache tier)
+        } else if (!runtime_lora::bind_request(runtime_.slot_session(0), runtime_, req_lora, error)) {
             std::printf("ERR lora: %s\n", runtime_lora::reason(error).c_str());
             return Flow::next;
         }

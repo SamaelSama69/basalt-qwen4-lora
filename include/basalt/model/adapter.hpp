@@ -206,6 +206,13 @@ public:
     /// Runtime LoRA, opt-in. The server serializes all changes and requests. Positive generations are
     /// immutable host adapters. Binding 0 selects the unmodified model. No unsupported model accepts a load.
     virtual bool supports_lora() const { return false; }
+    // Item 5 multi-select: activate/deactivate a LOADED generation without an engine-wide switch -
+    // the windows publish per generation (DecodeRequest/PrefillRequest carry it).  Defaults keep
+    // single-select engines exactly as they are.
+    virtual bool activate_lora(uint64_t, std::string&) { return false; }
+    virtual bool deactivate_lora(uint64_t, std::string&) { return false; }
+    virtual bool lora_loaded(uint64_t) const { return false; }
+    virtual bool lora_is_active(uint64_t) const { return false; }
     /// The generation the engine currently has selected (0 = base). Under single-active-generation batch mode
     /// (Phase 5) this is the authoritative state request binds are validated against: the selection is
     /// engine-global, not per-session.

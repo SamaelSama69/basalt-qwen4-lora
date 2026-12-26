@@ -185,7 +185,10 @@ bool Bank::activate(std::uint64_t generation, std::string& err) {
 bool Bank::deactivate(std::uint64_t generation, std::string& err) {
     const auto it = std::find(active_.begin(), active_.end(), generation);
     if (it == active_.end()) return true;   // idempotent
-    if (!device_.unload_gen(generation, err)) return false;   // refuses while published: publish another first
+    // unload_gen refuses a published generation; at a command boundary (between requests) the base
+    // table is a safe publish-first.
+    if (device_.published() == generation && !device_.publish(0, nullptr, err)) return false;
+    if (!device_.unload_gen(generation, err)) return false;
     active_.erase(it);
     return true;
 }

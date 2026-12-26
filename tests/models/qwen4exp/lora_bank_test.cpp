@@ -265,6 +265,7 @@ bool Device::unload_gen(std::uint64_t gen, std::string&) {
     return true;
 }
 bool Device::has_gen(std::uint64_t gen) const { return gen_bound.count(gen) != 0; }
+bool Device::publish(std::uint64_t gen, void*, std::string&) { published_ = gen; return true; }
 }  // namespace basalt::models::qwen4exp::lora
 
 int main(int argc, char** argv) {

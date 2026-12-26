@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# start-8990-prod.sh - Phase 6 production batch-LoRA engine on port 8990 (box 192.168.10.3)
+# User decisions 2026-12-26: 64 slots, ctx 262144/slot, no api-key (LAN-only), kv int8, spec auto-off.
+# PREREQ: ~16 GiB free VRAM; 8989 (official Basalt) and 8999 (pipecat) must stay untouched.
+set -euo pipefail
+cd "$(dirname "$0")"
+SLOTS="${1:-64}"
+KV="${2:-int8}"
+LOG=/tmp/merged-prod.log
+# Machine-specific paths (override via env; defaults target the reference box).
+PACK="${BASALT_PACK:-/home/server/Documents/Sham/basalt/models/Qwen4-35B-A3B-NVFP4.basalt}"
+ADAPTERS="${LORA_ADAPTERS:-/home/server/Documents/Sham/basalt-lora-adapters}"
+FREE_MIB=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits -i 0)
+if [ "$FREE_MIB" -lt 16000 ]; then
+    echo "REFUSING: only ${FREE_MIB} MiB VRAM free (need ~16000)" >&2
+    exit 1
+fi
+nohup bin/basalt serve "$PACK" \
+    --alias Qwen4-35B-A3B-AWQ-W4A16 \
+    --host 0.0.0.0 --port 8990 \
+    --max-running "$SLOTS" --max-context 262144 \
+    --kv "$KV" --spec 0 \
+    --lora-root "$ADAPTERS" \
+    --lora-vram-mib 48 \
+    --ple-io direct --ram-reserve-mib 4096 \
+    --checkpoint-pool-mib 8192 \
+    --vision dynamic --gpu 0 \
+    > "$LOG" 2>&1 &
+echo "started pid=$! slots=$SLOTS kv=$KV log=$LOG"
+echo "wait for: ss -tnlp | grep 8990   then: tail -f $LOG"
+echo "NOTE: 0.0.0.0 with no --api-key = open to the network (user decision: LAN-only until decided otherwise)."

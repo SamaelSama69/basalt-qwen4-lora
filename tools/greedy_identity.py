@@ -16,6 +16,10 @@ the solo one. A slot reads its prompt through the batched prompt path, so BASE_S
 that take it) and the solo request reads it that way too (a short read through the decode windows is a different computation, see
 docs/precision/qwen38-flash-next.md#prefill).
 
+--lora-root DIR --lora NAME (with --slots): the adapter pass. The engine starts with the adapter bank, generation 1 loads
+NAME, and every solo GEN and batch BGEN carries the `lora=1` key: in batch mode a keyless text request is refused while a
+generation is selected. Run the tool twice, base then adapter; both passes must print GREEDY IDENTICAL.
+
 Prints "GREEDY IDENTICAL" (exit 0) or "GREEDY DIFFERS" with the first difference (exit 1); exit 2 when an engine fails.
 """
 from __future__ import annotations
@@ -45,6 +49,9 @@ PINNED = ["--adapt-swaps", "0", "--peer-adapt-swaps", "0"]
 SLOTS = 4
 BASE_SLOTS = ["--max-running", str(SLOTS), "--spec", "0", "--max-context", "8192", "--prompt-cache", "0",
               "--conversation-cache-mib", "0", "--short-read", "0"]
+# the adapter pass loads its adapter as generation 1: the first load on a fresh engine (a retired generation is never
+# reused, so one pass never loads twice)
+LORA_GEN = 1
 
 
 def model_arch(model_path: str) -> str | None:
@@ -153,6 +160,7 @@ class Engine:
 
     def __init__(self, label: str, engine_bin: str, args: list[str], logs: Path):
         self.err = open(logs / f"{label}.err", "w")
+        self.lora_key = ""   # the adapter pass's key tail (" lora=<gen>"): every GEN and BGEN carries it; empty: none
         self.proc = subprocess.Popen([engine_bin, "--serve", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=self.err, text=True, bufsize=1)
 
@@ -173,7 +181,7 @@ class Engine:
         self.proc.stdin.flush()
 
     def gen(self, ids: str, tokens: int) -> list[int]:
-        self.send(f"GEN {tokens} temperature=0 {ids}")
+        self.send(f"GEN {tokens} temperature=0{self.lora_key} {ids}")
         got: list[int] = []
         while not (line := self.read()).startswith("DONE"):
             if line.startswith("T "):
@@ -183,7 +191,7 @@ class Engine:
     def batch(self, placement: dict[int, str], tokens: int) -> dict[int, list[int]]:
         """The prompts of `placement` ({slot: ids}) admitted in that order and decoded together until each is done."""
         jobs = [(b, f"temperature=0 {ids}") for b, ids in placement.items()]
-        return run_slots(self, jobs, tokens)[0]
+        return run_slots(self, jobs, tokens, lora_key=self.lora_key)[0]
 
     def close(self) -> None:
         try:
@@ -205,12 +213,23 @@ def first_diff(ref: list[int], new: list[int]) -> int | None:
 
 
 def slots_check(engine_bin: str, args: list[str], names: tuple[str, ...], prompts: list[str], tokens: int,
-                logs: Path) -> int:
+                logs: Path, lora: str = "", lora_root: str = "") -> int:
     """--slots: every prompt solo, alone in each slot, and all together under each rotation of the slot order."""
-    e = Engine("slots", engine_bin, args, logs)
+    if lora_root:
+        args = set_args(args, ["--lora-root", lora_root])   # the bank must exist at the start; set_args replaces one
+    e = Engine("slots", engine_bin, args, logs)             # the extras already carry, so the flag appears once
+    if lora:
+        e.lora_key = f" lora={LORA_GEN}"
     runs: list[tuple[str, int, list[int]]] = []   # (run, prompt index, ids)
     try:
         e.ready()
+        if lora:
+            e.send(f"LORA LOAD {LORA_GEN} {lora}")
+            reply = e.read().strip()
+            if reply != f"LORA OK {LORA_GEN}":
+                print(f"greedy_identity: the engine failed: LORA LOAD {LORA_GEN} {lora} answered {reply!r} "
+                      f"(logs: {logs})", file=sys.stderr)
+                return 2
         solo = [e.gen(p, tokens) for p in prompts]
         for b in range(SLOTS):
             for i, p in enumerate(prompts):
@@ -255,9 +274,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--fixtures", default=str(HERE.parent / "data" / "bench"),
                     help="the fixtures folder; its subfolder named for the model's architecture when there is one")
     ap.add_argument("--tokens", type=int, default=300)
+    ap.add_argument("--lora-root", metavar="DIR", default="",
+                    help="the adapter bank's directory: the engine starts with it and every request is keyed")
+    ap.add_argument("--lora", metavar="NAME", default="", help="the adapter's name under --lora-root")
     a = ap.parse_args(argv)
     if not ((a.slots is not None and a.ref is None) or (a.slots is None and a.ref is not None and a.new is not None)):
         ap.error("give REF_BIN NEW_BIN, or --slots BIN")
+    if bool(a.lora_root) != bool(a.lora):
+        ap.error("--lora-root and --lora go together")
+    if a.lora_root and a.slots is None:
+        ap.error("--lora-root and --lora need --slots: the adapter pass is a slots check")
 
     fixtures = Path(a.fixtures)
     arch = model_arch(a.model)
@@ -274,7 +300,8 @@ def main(argv: list[str] | None = None) -> int:
     logs = Path(tempfile.mkdtemp(prefix="greedy-identity-"))
     if a.slots is not None:
         base = for_arch(PINNED + BASE_SLOTS, arch)
-        return slots_check(a.slots, set_args(["--model", a.model, *base], extra), PROMPTS, prompts, a.tokens, logs)
+        return slots_check(a.slots, set_args(["--model", a.model, *base], extra), PROMPTS, prompts, a.tokens, logs,
+                           a.lora, a.lora_root)
     results = {}
     for label, engine_bin in (("ref", a.ref), ("new", a.new)):
         r = run(label, engine_bin, args, prompts, a.tokens, logs)

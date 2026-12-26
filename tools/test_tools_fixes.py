@@ -304,6 +304,23 @@ class TestBatchIdentity(unittest.TestCase):
                     self.assertEqual(bi.main(), 1 if scored else 0)
                 self.assertEqual("logprobs=0" in engine.send.call_args.args[0], scored)
 
+    def test_lora_key_rides_every_bgen_including_re_admissions(self):
+        records = ["T 7", "DONE 1 1 0 0 length", "BADM 0 1", "BWAIT 1",
+                   "BT 0 8 9", "BDONE 0 3 length 1.0 1 2 2", "DONE 0 1 0 0 length", "BADM 1 2",
+                   "BT 1 4 5", "BDONE 1 2 stop 1.0"]
+        engine = mock.Mock()
+        engine.read.side_effect = records
+        got, _ = bi.run_slots(engine, [(0, "1"), (1, "2")], 3, lora_key=" lora=1")
+        self.assertEqual(got, {0: [7, 8, 9], 1: [4, 5]})
+        # the BWAIT re-admission re-issues its BGEN: the key rides it too
+        self.assertEqual([c.args[0] for c in engine.send.call_args_list],
+                         ["BGEN 0 3 lora=1 1", "BGEN 1 3 lora=1 2", "BGEN 1 3 lora=1 2"])
+        engine = mock.Mock()
+        engine.read.side_effect = records
+        bi.run_slots(engine, [(0, "1"), (1, "2")], 3)
+        self.assertEqual([c.args[0] for c in engine.send.call_args_list],
+                         ["BGEN 0 3 1", "BGEN 1 3 2", "BGEN 1 3 2"])   # byte-identical when no key is asked for
+
 
 class TestGreedyIdentity(unittest.TestCase):
     def _make_pack(self, path: Path, arch: str) -> None:
@@ -338,6 +355,66 @@ class TestGreedyIdentity(unittest.TestCase):
             self.assertNotIn("--short-read", got, arch)
             self.assertNotIn("--adapt-swaps", got, arch)
             self.assertEqual(got[got.index("--max-running") + 1], str(gi.SLOTS), arch)
+
+    def test_engine_lines_carry_the_lora_key_only_when_it_is_set(self):
+        with tempfile.TemporaryDirectory() as d:
+            for key, gen_line, bgen_line in (("", "GEN 5 temperature=0 1,2", "BGEN 0 5 temperature=0 1,2"),
+                                             (" lora=1", "GEN 5 temperature=0 lora=1 1,2",
+                                              "BGEN 0 5 lora=1 temperature=0 1,2")):
+                with self.subTest(key=key):
+                    proc = mock.Mock()
+                    proc.stdin = mock.Mock()
+                    with mock.patch.object(gi.subprocess, "Popen", return_value=proc):
+                        e = gi.Engine("slots", "bin", [], Path(d))
+                    e.lora_key = key
+                    proc.stdout = io.StringIO("T 7\nDONE 1 1 0 0 length\n")
+                    self.assertEqual(e.gen("1,2", 5), [7])
+                    proc.stdout = io.StringIO("T 7\nDONE 1 1 0 0 length\nBADM 0 1\nBT 0 8\nBDONE 0 2 length 1.0\n")
+                    self.assertEqual(e.batch({0: "1,2"}, 5), {0: [7, 8]})
+                    e.close()
+                    wrote = [c.args[0] for c in proc.stdin.write.call_args_list]
+                    self.assertIn(gen_line + "\n", wrote)
+                    self.assertIn(bgen_line + "\n", wrote)
+
+    def test_slots_check_loads_the_adapter_and_keys_every_request(self):
+        solo = [7, 8, 9]
+        for start_args in (["--model", "m"], ["--model", "m", "--lora-root", "/elsewhere"]):
+            with self.subTest(start_args=start_args):
+                e = mock.Mock()
+                e.read.return_value = "LORA OK 1\n"
+                e.gen.return_value = solo
+                e.batch.return_value = {b: solo for b in range(gi.SLOTS)}
+                with tempfile.TemporaryDirectory() as d:
+                    fake = mock.MagicMock(return_value=e)
+                    with mock.patch.object(gi, "Engine", fake), contextlib.redirect_stdout(io.StringIO()) as out:
+                        rc = gi.slots_check("bin", start_args, ("conv",), ["1,2"], 5, Path(d),
+                                            lora="ad", lora_root="/bank")
+                    self.assertEqual(rc, 0)
+                    self.assertIn("GREEDY IDENTICAL", out.getvalue())
+                    self.assertEqual(e.lora_key, " lora=1")
+                    e.send.assert_called_once_with("LORA LOAD 1 ad")
+                    args = fake.call_args.args[2]
+                    self.assertEqual(args.count("--lora-root"), 1)   # an extras one is replaced, not duplicated
+                    self.assertEqual(args[args.index("--lora-root") + 1], "/bank")
+
+    def test_slots_check_refuses_a_failed_adapter_load(self):
+        e = mock.Mock()
+        e.read.return_value = "LORA ERR invalid local adapter directory\n"
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(gi, "Engine", return_value=e), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            rc = gi.slots_check("bin", ["--model", "m"], ("conv",), ["1,2"], 5, Path(d),
+                                lora="ad", lora_root="/bank")
+        self.assertEqual(rc, 2)
+        self.assertIn("LORA ERR invalid local adapter directory", err.getvalue())
+        e.gen.assert_not_called()
+
+    def test_lora_flags_come_as_a_pair_and_need_slots(self):
+        for argv in (["--slots", "bin", "--model", "m", "--lora-root", "/bank"],
+                     ["--slots", "bin", "--model", "m", "--lora", "ad"],
+                     ["ref", "new", "--model", "m", "--lora-root", "/bank", "--lora", "ad"]):
+            with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    gi.main(argv)
 
 
 class TestChunkWindowAgreement(unittest.TestCase):

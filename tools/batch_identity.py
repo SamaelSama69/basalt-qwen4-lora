@@ -79,10 +79,11 @@ class SlotEngine(Protocol):
 
 
 def run_slots(eng: SlotEngine, jobs: list[tuple[int, str]], max_new: int, *,
-              logprobs: dict[int, list[float]] | None = None) -> tuple[dict[int, list[int]], float]:
+              logprobs: dict[int, list[float]] | None = None, lora_key: str = "") -> tuple[dict[int, list[int]], float]:
     """Starts every (slot, ids) request, one BGEN after the other as each is admitted, and reads until all are done: each
     slot's tokens and the wall time. A request the KV pool has no room for (BWAIT) asks again after the next BDONE, as the
-    server does."""
+    server does. `lora_key`: a wire tail (e.g. ` lora=1`) appended to every BGEN head, so a re-admission after a BWAIT
+    carries the same key."""
     toks: dict[int, list[int]] = {b: [] for b, _ in jobs}
     if not jobs or len(toks) != len(jobs) or max_new < 1:
         raise RuntimeError("expected distinct slots and a positive token limit")
@@ -145,7 +146,7 @@ def run_slots(eng: SlotEngine, jobs: list[tuple[int, str]], max_new: int, *,
     def admit(b: int, ids: str) -> int:
         """BGEN, then lines until its answer; the BDONE lines read meanwhile."""
         key = " logprobs=0" if logprobs is not None else ""
-        eng.send(f"BGEN {b} {max_new}{key} {ids}")
+        eng.send(f"BGEN {b} {max_new}{key}{lora_key} {ids}")
         ends = 0
         while True:
             r = handle(eng.read(), b)

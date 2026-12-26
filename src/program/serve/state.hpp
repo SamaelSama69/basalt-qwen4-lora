@@ -119,6 +119,17 @@ struct StayAwakeSyncSteps {
     void refused() { basalt::log::warn("basalt serve", "stay-awake request refused: display sleep may stall serving"); }
 };
 
+// The fork's DFlash-2 live-state retention predicate (used by Request::restore, request_restore.cpp): a resume
+// of the request's own generation keeps the live draft - SOLO only (item-4 design D3 fallback, user choice).
+// In a batch engine the drafter's vocab context is engine-global (dflash2.hpp:292) and the batch draft paths
+// carry per-slot drawn banks and chain selection (session.cpp:436-456, batch.cpp:246), never exercised with a
+// live drafter, so a batch resume restarts the draft instead - a performance-only cost (verify accepts only
+// greedy-matching tokens either way).  Pinned by lora_session_cache_test's truth-table section.
+inline bool keep_live_draft_applies(bool same_generation, bool restored_incoming, int64_t slot_source,
+                                    bool from_live, int64_t resume, int batch) {
+    return same_generation && !restored_incoming && slot_source < 0 && from_live && resume > 0 && batch <= 1;
+}
+
 // The server's state every model shares: its input, its requests' conversation chain, its slots.
 class Runtime {
 public:

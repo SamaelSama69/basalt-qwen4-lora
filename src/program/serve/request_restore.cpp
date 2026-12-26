@@ -649,7 +649,10 @@ Flow Request::restore() {
     }
     runtime_.trim_check_pool(/*strides_only=*/true);   // the copies a slot or a parked conversation gave count too
     // The fork's DFlash-2 live-state retention: a resume of the request's own generation keeps the live draft.
-    const bool keep_live_draft = same_generation && !restored_incoming && slot_source < 0 && from_live && resume > 0;
+    // The predicate (and its solo-only batch exclusion - item-4 design D3 fallback) lives in state.hpp's
+    // keep_live_draft_applies, pinned by lora_session_cache_test's truth-table section.
+    const bool keep_live_draft =
+        keep_live_draft_applies(same_generation, restored_incoming, slot_source, from_live, resume, runtime_.o.batch);
     draft_begin(keep_live_draft);
     mark_first_phase(FirstTokenTiming::Restore);
     // a request that continues the conversation it found exactly (tool calls: the client sends every reply back as it

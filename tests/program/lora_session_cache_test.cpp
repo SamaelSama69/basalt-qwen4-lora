@@ -426,6 +426,23 @@ void run_batch_cross_slot(bool lora, int cache) {
     }
 }
 
+// Item 4 (design D3 fallback, user choice): the keep_live predicate's truth table - solo retains, every batch
+// engine excludes, and each retention condition gates on its own.  Pinned here (state.hpp's
+// keep_live_draft_applies) because the batch harness cannot force a live resume of its own (a finished slot
+// conversation below the cache minimum is not offered to the next request), while the solo run's gen()
+// assertion above pins the wiring end to end (keep_live =true on its live reuse, batch=1).
+void keep_live_predicate() {
+    require(keep_live_draft_applies(true, false, -1, true, 8, 1), "solo live same-generation resume retains");
+    require(keep_live_draft_applies(true, false, -1, true, 8, 0), "solo batch=0 retains");
+    require(!keep_live_draft_applies(true, false, -1, true, 8, 2), "batch engine never retains (D3 fallback)");
+    require(!keep_live_draft_applies(true, false, -1, true, 8, 64), "batch engine never retains at any width");
+    require(!keep_live_draft_applies(false, false, -1, true, 8, 1), "generation mismatch drops");
+    require(!keep_live_draft_applies(true, true, -1, true, 8, 1), "restored incoming drops");
+    require(!keep_live_draft_applies(true, false, 0, true, 8, 1), "cross-slot source drops");
+    require(!keep_live_draft_applies(true, false, -1, false, 8, 1), "checkpoint (not live) drops");
+    require(!keep_live_draft_applies(true, false, -1, true, 0, 1), "cold (resume 0) drops");
+}
+
 }  // namespace
 
 int main() {
@@ -437,5 +454,6 @@ int main() {
     run_batch(true, 6);
     run_batch_cross_slot(false, 6);
     run_batch_cross_slot(true, 6);
+    keep_live_predicate();
     return 0;
 }

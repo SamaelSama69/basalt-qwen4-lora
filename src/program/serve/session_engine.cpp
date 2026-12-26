@@ -159,9 +159,11 @@ void SessionRuntime::print_info() {
     // the batch words in MULTI-slot mode (batch > 1): single-active-generation batch sharing (Phase 5). The old
     // solo-only XOR existed because the service FIFO serialized everything in solo mode; batch requests do not
     // hold the FIFO (service_turn.py), so load/unload safety comes from the engine's all-slots-drained check
-    // instead. LoRA with batch <= 1 stays the proven solo advertisement (lora=1 only): advertising batch_slots=1
-    // would route the Python layer into its batch path, whose PMATCH slot matcher the engine refuses under
-    // runtime LoRA (the matcher wire carries no generation - commands.cpp).
+    // instead. LoRA with batch <= 1 stays the proven solo advertisement (lora=1 only): advertising
+    // batch_slots=1 would route the Python layer into its batch path. The old forcing reason is stale: that
+    // path's PMATCH slot matcher is generation-aware since item 2 (the generation rides the wire -
+    // commands.cpp) and the runtime-LoRA refusal is gone. The advertisement stays as proven regardless;
+    // item 3's generation-gated cross-slot sharing is engine-side and does not change it.
     const std::string batch_words = o.batch > 0 && (o.lora_root.empty() || o.batch > 1)
                                         ? " batch_slots=" + std::to_string(o.batch) + " slot_cache=" +
                                                 std::to_string(o.prompt_cache > 0 ? 1 : 0) + " slot0_solo=1 solo_any_slot=1" +

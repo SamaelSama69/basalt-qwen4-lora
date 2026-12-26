@@ -129,10 +129,13 @@ Flow Request::restore() {
     const bool scoped = !runtime_.o.lora_root.empty();
     // Single-active-generation batch LoRA (Phase 5): a slot-bound request may carry the engine's selected
     // generation - the bind validation at parse time (request_parse.cpp) refuses keyless text and undrained
-    // switches, and a same-generation bind is a no-op.  The cross-slot checkpoint sharing disabler below stays
-    // off in v1: slots restore from their own state or re-read.  The disk tier is not a disabler any more: its
-    // records carry the generation they were stored under and every match filters by it, so adapter scope reads
-    // it as the base does (only this request's generation's conversations can be restored).
+    // switches, and a same-generation bind is a no-op.  The cross-slot checkpoint sharing below is enabled
+    // under LoRA as of item 3, generation-gated: the `eligible` filter admits only batch slots (b != 0)
+    // tagged with this request's generation (bs[slot].generation), so a cross-slot resume never continues
+    // another adapter's conversation; slot 0 and the solo chain stay excluded in v1.  The disk tier is not
+    // a disabler any more: its records carry the generation they were stored under and every match filters
+    // by it, so adapter scope reads it as the base does (only this request's generation's conversations
+    // can be restored).
     const bool same_generation = runtime_.live_lora_generation == runtime_.request_lora_generation;
     in_slot = runtime_.slot0_solo() && slot_b > 0;
     solo_req = in_slot && runtime_.solo_slot > 0;   // decoded here, solo-style, on the slot's own state
@@ -227,7 +230,14 @@ Flow Request::restore() {
     // A decoding slot's checkpoints are sources too: the K/V before a checkpoint never changes, so requests that
     // share a start (a system prompt, a conversation that goes on in another slot) read it once, whichever slot holds it.
     // Slots with sessions of their own copy only a checkpoint.
+    // Item 3: under runtime LoRA a cross-slot source is a batch slot of the request's own generation only.
+    // bs[slot].generation is stamped atomically with the conversation (finish, admission, the BYIELD partial),
+    // so it is the slot's generation; live_lora_generation is ambiguous in-slot (Finding 2) and is never read
+    // here.  Slot 0 (the solo session) is excluded in v1.  Scoped-guarded: the base model (scoped false) sees
+    // no filter, so its sharing is unchanged.
     const auto eligible = [&](int slot, const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs) {
+        if (scoped && slot == 0) return false;
+        if (scoped && runtime_.bs[(size_t) slot].generation != runtime_.request_lora_generation) return false;
         return starts_with(ids, imgs) && runtime_.slot_copy_possible(slot, (int64_t) ids.size());
     };
     // The fork's generation-keyed park match: best()'s generation parameter defaults to 0, and a
@@ -252,10 +262,14 @@ Flow Request::restore() {
         // the slots: an idle slot that holds the start of this prompt (the conversation it served last) is a
         // source too - its sessions are copied back below, so only the new part is read
         SlotStart<ConvCheckpoint> from;
-        if (!scoped && runtime_.o.prompt_cache > 0 && runtime_.slots_copy_checkpoints()) {
+        // Item 3: the scan runs under LoRA too, gated by allow_cached like the live and tier gates above (a
+        // score request skips it); the generation gating lives in `eligible`.  The base is unchanged:
+        // allow_cached is always true when not scoped, subsuming the old !scoped.
+        if (allow_cached && runtime_.o.prompt_cache > 0 && runtime_.slots_copy_checkpoints()) {
             from = slot_start(runtime_.bs, own_slot, want_cvec, resume, runtime_.slots_share_cells() && !in_slot, eligible);
             // The solo session's chain is slot 0's conversation, a source for requests in another slot.
-            if (in_slot && runtime_.slot0_solo() && solo_book.cvec == want_cvec)
+            // Under LoRA it stays off in v1: its generation is the in-slot-ambiguous live one (Finding 2).
+            if (!scoped && in_slot && runtime_.slot0_solo() && solo_book.cvec == want_cvec)
                 from = chain_or_slot(from, 0, solo_book.checks, resume, eligible);
         }
         // Do not replace a better local or tiered match. Retain the original checkpoint and root on the new branch.

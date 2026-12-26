@@ -2,6 +2,7 @@
 // Its rolling state depends on every processed ID and the selected generation.
 #include "session_runtime.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <functional>
 #include <memory>
@@ -34,6 +35,11 @@ struct TestSession final : ModelSession {
     // models both as shared state.  Reset at the start of each run.
     static inline std::set<uint64_t> registered{1, 2};
     static inline uint64_t bound = 0;
+    // Item 3 (the cross-slot runs): the model copies cells between its sessions, so a selected cross-slot
+    // source really resumes; the BYIELD run also yields its prompt read cooperatively.  Off everywhere
+    // else: the runs above keep the no-copy, no-yield behavior their expectations were cut against.
+    static inline bool cells_copy = false;
+    static inline bool yieldable = false;
     uint64_t owner = 0, checksum = 0;
     int64_t first = -1, held = 0;
 
@@ -60,6 +66,26 @@ struct TestSession final : ModelSession {
         return true;
     }
     Result set_logit_bias(const float*) override { return {}; }
+    // Item 3's stand-in for the KV-layer copy: the target session takes the source's state - its generation
+    // with it.  A wrong-generation source never reaches here (the restore filter refuses it); were one to,
+    // the owner check in read() would fail on the mismatch.
+    bool copies_cells() const override { return cells_copy; }
+    Result copy_cells_from(ModelSession& from, int64_t positions) override {
+        if (auto* src = dynamic_cast<TestSession*>(&from)) owner = src->owner;
+        held = positions;
+        return {};
+    }
+    Result running_state(int64_t pos, bool save, core::RunningState& s) override {
+        // The stand-in keeps no device state: an empty running state, so a checkpoint with no state
+        // restores as a zero-byte state.
+        (void) pos; (void) save; (void) s; return {};
+    }
+    Result set_history(const int32_t* tokens, int64_t n) override {
+        (void) tokens;
+        held = n;   // the tokens a cross-slot copy mounted
+        return {};
+    }
+    bool prefill_yieldable() const override { return yieldable; }
     void read(int64_t at, const int32_t* tokens, int n) {
         if (first < 0) first = at;
         if (!at) {
@@ -72,6 +98,18 @@ struct TestSession final : ModelSession {
         held += n;
     }
     Result prefill_chunk(const PrefillRequest& r) override {
+        // The BYIELD run's cooperative read: the engine asks (r.yield) before the rest of the chunk is
+        // queued; when it says yes the read gives way at the rows committed so far.
+        if (r.yield && r.yield->requested && r.n_tokens > 1) {
+            const int got = std::min<int>(200, r.n_tokens);
+            read(r.pos, r.tokens, got);
+            if (r.yield->requested(got, r.chunk_rows)) {
+                r.yield->tokens = got;
+                return {};
+            }
+            read(r.pos + got, r.tokens + got, r.n_tokens - got);
+            return {};
+        }
         read(r.pos, r.tokens, r.n_tokens);
         return {};
     }
@@ -260,6 +298,134 @@ void run_batch(bool lora, int cache) {
     }
 }
 
+// Item 3 (cross-slot prefix sharing under runtime LoRA): the cross-slot source scan is enabled under LoRA,
+// gated per source slot by generation - a batch slot's checkpoint is a source only for a request of the
+// same generation (bs[slot].generation == request_lora_generation); slot 0 is never a source under LoRA
+// in v1.  The base variant is the control: cross-slot sharing is unchanged when lora_root is empty.
+// Same discipline as the runs above: execution starts where the bookkeeping says.  The stand-in copies
+// cells between its sessions (cells_copy), so a selected source really resumes; the engine drives the
+// BYIELD stamping, and the checkpoint chain a real engine's share_chain would leave on a yielded slot is
+// seeded here (the stand-in keeps no running state to capture checkpoints from).
+void run_batch_cross_slot(bool lora, int cache) {
+    TestSession::registered = {1, 2};
+    TestSession::bound = 0;   // the engine-wide selection starts at base
+    TestSession::cells_copy = true;
+    TestSession::yieldable = lora;
+    program::CommonOptions options;
+    options.batch = 4;
+    options.max_context = 8192;
+    options.spec = 0;
+    options.prompt_cache = cache;
+    options.lora_root = lora ? "synthetic" : "";
+    options.conversation_cache_min_tokens = 128;
+    core::ModelFile file;
+    Started started;
+    started.model = std::make_unique<TestModel>();
+    std::vector<TestSession*> slots(4);
+    for (int i = 0; i < 4; ++i) {
+        auto s = std::make_unique<TestSession>();
+        slots[(size_t) i] = s.get();
+        started.sessions.push_back(std::move(s));
+    }
+    std::string err;
+    SessionRuntime rt(options, file, err, started);
+    rt.text_tokenizer_note = "ids only";
+    require(rt.init_before_input() == 0, "cross-slot initialization");
+    rt.last_lora_generation = 2;
+    const auto seq = [](int from, int to) {   // the tokens from..to-1
+        std::vector<int32_t> v;
+        for (int i = from; i < to; ++i) v.push_back(i);
+        return v;
+    };
+    const auto joined = [](const std::vector<int32_t>& v) {
+        std::string line;
+        for (size_t i = 0; i < v.size(); ++i) {
+            if (i) line += ",";
+            line += std::to_string(v[i]);
+        }
+        return line;
+    };
+    const auto checkpoint = [](const std::vector<int32_t>& ids) {
+        ConvCheckpoint c;
+        c.source = ConvCheckpoint::kTurnEnd;
+        c.ids = ids;
+        return c;
+    };
+    // A BGEN into slot b: the request's generation key (0: keyless), its ids, and where its session's
+    // read must start.  The admission leaves the request running in the slot (BADM cont): drive rounds
+    // until it ends.
+    const auto bgen = [&](int b, uint64_t id, const std::vector<int32_t>& ids, int expect_first) {
+        TestSession& s = *slots[(size_t) b];
+        s.first = -1;
+        std::string line = "BGEN " + std::to_string(b) + " 1 ";
+        if (id) line += "lora=" + std::to_string(id) + " ";
+        line += joined(ids);
+        rt.in_lines.push_back(std::move(line));
+        require(rt.dispatch() == Flow::next, "BGEN command failed");
+        for (int guard = 0; rt.bs[(size_t) b].active && guard < 200; ++guard)
+            require(rt.dispatch() == Flow::next, "slot round failed");
+        require(!rt.bs[(size_t) b].active, "the slot's request did not end");
+        require(s.first == expect_first, "unexpected slot prefill position");
+    };
+    if (lora) {
+        // 1. BYIELD a batch slot under generation 1: the read gives way (the stand-in's prefill yields
+        // cooperatively); the slot keeps the part read, stamped with the request's generation - the
+        // stale-after-switch shape's first half.
+        const std::vector<int32_t> yielded = seq(1, 401);
+        slots[1]->first = -1;
+        rt.in_lines.push_back("SGEN 1 8 lora=1 " + joined(yielded));
+        rt.in_lines.push_back("BYIELD 1");
+        require(rt.dispatch() == Flow::next, "the BYIELD request failed");
+        require(slots[1]->first == 0, "the yielded request must read cold");
+        require(rt.bs[1].partial && rt.bs[1].cached && !rt.bs[1].active,
+                "the yielded read must park in its slot");
+        require(rt.bs[1].generation == 1 && rt.bs[1].ids.size() == 200,
+                "the parked partial must carry the request's generation and exactly the part read");
+        // The chain a real engine's share_chain leaves on the yielded slot: a turn end inside the partial.
+        rt.bs[1].checks.push_back(checkpoint(seq(1, 101)));
+        // 2. Same generation, another batch slot: slot 2's request sources slot 1's checkpoint - the
+        // cross-slot resume the generation gate admits.  Nothing else could be the source: the RAM/disk
+        // tiers hold nothing, slot 0 holds no conversation, and the BYIELD'd slot is the only cached one.
+        std::vector<int32_t> shared = seq(1, 201);
+        const std::vector<int32_t> tail = seq(401, 451);
+        shared.insert(shared.end(), tail.begin(), tail.end());
+        bgen(2, 1, shared, 100);
+        require(rt.bs[2].cached && rt.bs[2].generation == 1, "the resumed conversation keeps its generation");
+        // 3. Switch to generation 2: the same prompt, now keyed to the new generation, must NOT source the
+        // stale G1 slots - bs[1] (the BYIELD'd partial) and bs[2] both carry generation 1 while the live
+        // generation is 1 too: the filter reads bs[slot].generation only (Finding 2), and the G2 request
+        // cold-reads.  (Slot 3's conversation, cached at the end of this step, holds no checkpoints - the
+        // stand-in captures none - so it cannot be a source either.)
+        bgen(3, 2, shared, 0);
+        require(rt.bs[3].cached && rt.bs[3].generation == 2, "the switched request's conversation is tagged");
+        // 4. Slot-0 exclusion: a slot-0 conversation of the REQUEST's generation is still not offered as a
+        // cross-slot source under LoRA in v1.  bs[0] is seeded as a parked slot-0 conversation would leave
+        // it; the G2 request in slot 2 cold-reads despite the matching checkpoint (its own slot's G1
+        // conversation is dropped first - item 1's mismatch drop).
+        rt.bs[0].cached = true;
+        rt.bs[0].generation = 2;
+        rt.bs[0].ids = seq(1000, 1301);
+        rt.bs[0].checks.push_back(checkpoint(seq(1000, 1081)));
+        bgen(2, 2, seq(1000, 1251), 0);
+        require(rt.bs[2].cached && rt.bs[2].generation == 2, "the exclusion test's conversation is tagged");
+    } else {
+        // Base-model control: cross-slot sharing is unchanged when lora_root is empty - the gate runs
+        // (allow_cached is always true when not scoped) and the filter sees no scope.  The seeded ids stay
+        // under conversation_cache_min_tokens, so no park of the outgoing conversation is attempted.
+        rt.bs[1].cached = true;
+        rt.bs[1].ids = seq(1, 128);
+        rt.bs[1].checks.push_back(checkpoint(seq(1, 101)));
+        bgen(2, 0, seq(1, 251), 100);   // the batch slot's checkpoint is a source: resume at 100
+        require(rt.bs[2].cached && rt.bs[2].generation == 0, "the resumed conversation is tagged base");
+        // Slot 0 is a source for the base too - the exclusion is scoped-guarded, not universal.
+        rt.bs[0].cached = true;
+        rt.bs[0].ids = seq(1000, 1301);
+        rt.bs[0].checks.push_back(checkpoint(seq(1000, 1061)));
+        bgen(1, 0, seq(1000, 1251), 60);   // slot 0's checkpoint is a source: resume at 60
+        require(rt.bs[1].cached && rt.bs[1].generation == 0, "the slot-0 resume is tagged base");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -269,5 +435,7 @@ int main() {
     run_batch(false, 6);
     run_batch(true, 0);
     run_batch(true, 6);
+    run_batch_cross_slot(false, 6);
+    run_batch_cross_slot(true, 6);
     return 0;
 }

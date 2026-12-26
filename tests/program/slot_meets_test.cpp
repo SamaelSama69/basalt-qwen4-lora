@@ -5,6 +5,7 @@
 #include "prompt_parts.hpp"
 #include "state.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -170,6 +171,63 @@ void test_slot_meets_generation() {
     CHECK(m2[1].match == 4 && m2[1].held == 6 && m2[1].turn);
 }
 
+// Item 3: the cross-slot scan's generation gate - slot_start (prompt_parts.hpp) with the restore path's
+// eligible filter (request_restore.cpp) mirrored here: under scope (runtime LoRA) a cross-slot source is
+// a batch slot (b != 0) tagged with the request's generation (bs[slot].generation) only; slot 0 (the solo
+// session) is excluded in v1; the base (unscoped) sees no filter.  The stand-in prompt always matches.
+// The real-engine coverage of the same filter is lora_session_cache_test.cpp.
+void test_slot_start_generation_gate() {
+    basalt::program::CommonOptions opts{};
+    basalt::core::ModelFile model_file{};
+    std::string err_s{};
+    int64_t nv = 0;
+    std::optional<basalt::program::grammar::PackVocab> pv{};
+    TestRuntime rt(opts, model_file, err_s, nv, pv);
+    rt.bs.resize(3);
+    const std::vector<int32_t> prompt{1, 2, 3, 4, 9};
+    // Slot 0: the solo session's conversation, tagged with the request's generation (1), the longest checkpoint.
+    rt.bs[0].cached = true;
+    rt.bs[0].generation = 1;
+    rt.bs[0].ids = {1, 2, 3, 4, 5, 6};
+    rt.bs[0].checks = {make_cp(ConvCheckpoint::kRoot, {1, 2, 3, 4})};
+    // Slot 1: a batch slot tagged generation 1 - the BYIELD'd stale-after-switch shape (a partial read
+    // parked under G1, its chain what share_chain left).
+    rt.bs[1].cached = true;
+    rt.bs[1].partial = true;
+    rt.bs[1].generation = 1;
+    rt.bs[1].ids = {1, 2, 3, 4, 5};
+    rt.bs[1].checks = {make_cp(ConvCheckpoint::kTurnEnd, {1, 2, 3})};
+    // Slot 2: a batch slot tagged generation 2.
+    rt.bs[2].cached = true;
+    rt.bs[2].generation = 2;
+    rt.bs[2].ids = {1, 2, 3, 4, 5, 6};
+    rt.bs[2].checks = {make_cp(ConvCheckpoint::kTurnEnd, {1, 2, 3})};
+    // The restore path's eligible filter (request_restore.cpp), mirrored: the scoped guards are item 3's.
+    const auto eligible = [&](bool scoped, uint64_t request_gen) {
+        return [&](int slot, const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs) {
+            (void) imgs;
+            if (scoped && slot == 0) return false;
+            if (scoped && rt.bs[(size_t) slot].generation != request_gen) return false;
+            return ids.size() <= prompt.size() && std::equal(ids.begin(), ids.end(), prompt.begin());
+        };
+    };
+    // A generation-1 request - the stale shape's first half: slot 1 (the BYIELD'd G1 slot) is the source
+    // at its checkpoint; slot 0's LONGER checkpoint is not offered (slot 0 is excluded in v1), and slot 2
+    // (generation 2) is refused.
+    auto from = slot_start(rt.bs, -1, true, 0, false, eligible(true, 1));
+    CHECK(from.slot == 1 && from.tokens == 3 && from.at != nullptr && from.at->ids.size() == 3);
+    CHECK(from.chain == &rt.bs[1].checks);
+    // The generation-2 request after the switch: the stale G1 slot (1) is refused - the live generation
+    // being 1 does not admit it (the filter reads the slot's tag only, Finding 2) - and so is slot 0;
+    // slot 2 (generation 2) is the source.
+    from = slot_start(rt.bs, -1, true, 0, false, eligible(true, 2));
+    CHECK(from.slot == 2 && from.tokens == 3 && from.at != nullptr);
+    // The base-model control (unscoped): no filter - the longest matching checkpoint wins across every
+    // slot, slot 0 included: cross-slot sharing is unchanged when lora_root is empty.
+    from = slot_start(rt.bs, -1, true, 0, false, eligible(false, 0));
+    CHECK(from.slot == 0 && from.tokens == 4 && from.at != nullptr);
+}
+
 // The strides are what the pool gives up, a park sets aside and a yield moves, and nothing goes while a write reads the chains.
 void test_stride_room() {
     basalt::program::CommonOptions opts{};
@@ -252,6 +310,7 @@ int main() {
     test_slot_meets_turn();
     test_slot_meets_stride();
     test_slot_meets_generation();
+    test_slot_start_generation_gate();
     test_stride_room();
     test_trim_waits_for_read();
     if (g_fail) return 1;

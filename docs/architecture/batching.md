@@ -165,7 +165,10 @@ to read-write in place). Only shareable ranges and reservoir-backed arrays map p
 mapping per grow. If teardown cannot establish that a mapping is idle and unmapped, its physical page stays pinned
 rather than becoming available for another slot. A start whose sessions
 hold their whole K/V anyway (KV streaming, `--vram-elastic`, a dense pack, a context the base cells cover) says the floor is
-held already.
+held already. Under runtime LoRA the offer is generation-gated at the serve layer, not here: the cross-slot scan
+(`request_restore.cpp`) admits a source slot only when it is a batch slot stamped with the request's generation
+(`bs[slot].generation`; slot 0 and the solo chain stay excluded in v1), so a wrong-generation prefix is never offered -
+the copy mechanism above is adapter-agnostic.
 
 ### Adding batching to a model
 

@@ -10,6 +10,12 @@ LOG=/tmp/merged-prod.log
 # Machine-specific paths (override via env; defaults target the reference box).
 PACK="${BASALT_PACK:-/home/server/Documents/Sham/basalt/models/Qwen4-35B-A3B-NVFP4.basalt}"
 ADAPTERS="${LORA_ADAPTERS:-/home/server/Documents/Sham/basalt-lora-adapters}"
+# Tuning 2026-12-26: RAM conversation-cache tier ON (default 0 = off). A parked conversation restores
+# across turns AND slots (the tier is content-keyed, generation-filtered), which is what kills the
+# full-context re-read (pp=.../0c) on huge OpenCode sessions. ~13 KB/token int8 -> a 200k-token park
+# is ~2.6 GB; 12 GiB holds several, box has ~41 GiB RAM available. Disk tier stays off until the
+# item-1 disk pass gates it. Activation rides the crash-fix binary (see README tuning plan).
+CACHE_MIB="${CONVERSATION_CACHE_MIB:-12288}"
 FREE_MIB=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits -i 0)
 if [ "$FREE_MIB" -lt 16000 ]; then
     echo "REFUSING: only ${FREE_MIB} MiB VRAM free (need ~16000)" >&2
@@ -24,6 +30,7 @@ nohup bin/basalt serve "$PACK" \
     --lora-vram-mib 48 \
     --ple-io direct --ram-reserve-mib 4096 \
     --checkpoint-pool-mib 8192 \
+    --conversation-cache-mib "$CACHE_MIB" \
     --vision dynamic --gpu 0 \
     > "$LOG" 2>&1 &
 echo "started pid=$! slots=$SLOTS kv=$KV log=$LOG"

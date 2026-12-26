@@ -59,12 +59,8 @@ int model(Context& context) {
         }
         // Single-active-generation batch mode (Phase 5): every slot shares the one selected adapter generation;
         // mixed or keyless windows are refused at bind/admission.  Speculative decoding is OFF in LoRA batch mode
-        // (policy 2): the draft paths are solo-shaped (begin_lora_request resets, per-session rings), and the
-        // throughput comes from batching instead.  Solo LoRA keeps its spec configuration as today.
-        if (o.batch > 1 && o.spec > 0) {
-            basalt::log::warn("basalt serve", "runtime LoRA in batch mode: speculative decoding is off (--spec 0)");
-            o.spec = 0;
-        }
+        // (policy 2) - that normalization lives in cli::normalize_speculation_options (options.cpp), BEFORE no_spec
+        // is derived, so the validated start state is the normalized one (one-token windows).
         lora_bank.emplace();
         if (!lora_bank->init(g, err, !o.no_pool, o.lora_vram_mib)) return fatal_start_error("runtime LoRA: " + err);
         // Keep the resident expert copy from consuming the registry and its bounded load/switch peak.

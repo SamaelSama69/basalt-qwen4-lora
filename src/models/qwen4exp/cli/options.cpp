@@ -217,6 +217,15 @@ void narrow_kv_window_to_sessions(Options& o) {
 }
 
 bool normalize_speculation_options(Options& o) {
+    // Single-active-generation batch LoRA (Phase 5 policy 2): speculative decoding is OFF in multi-slot LoRA mode
+    // (the draft paths are solo-shaped; throughput comes from batching). Solo LoRA keeps its spec configuration.
+    // This must land BEFORE no_spec is derived: the load path validates the normalized spec (one-token windows),
+    // not the raw flag - zeroing o.spec alone left the start refused ("needs --spec T (T >= 2; --serve also
+    // takes 0)") because no_spec had already been computed from the requested width.
+    if (o.serve && !o.lora_root.empty() && o.batch > 1 && o.spec > 0) {
+        basalt::log::warn("basalt serve", "runtime LoRA in batch mode: speculative decoding is off (--spec 0)");
+        o.spec = 0;
+    }
     // --serve with --spec 0 or 1: no speculation.  The drafter is not loaded, prompt lookup is off, and every step
     // is a one-token window through the verify path.
     const bool no_spec = o.serve && o.spec < 2;

@@ -145,20 +145,27 @@ def main():
         write_adapter(bank / "A", 13)
         write_adapter(bank / "B", 37)
         log = Path(tmp) / "engine.log"
-        eng = Engine([engine, "--model", model, "--serve", "--max-running", "4", "--lora-root", str(bank),
-                      "--prompt-cache", "4", "--prompt-cache-root", "2048", "--conversation-cache-mib", "0",
-                      "--turn-token", "9", "--max-context", "8192",
-                      # Two flags inherited from the deepseek pattern are invalid for qwen4 and were
-                      # dropped after box diagnosis (each exits 2 before READY):
-                      #   --no-prompt-skip: prompt-skip tiers are deepseek41-only; qwen4exp's flag
-                      #     table has no row ("unknown argument").
-                      #   --diag-tier-frozen: qwen4exp's resolve_model_options rejects every
-                      #     diag-tier-* flag -- its expert cache sets a total slot count, not
-                      #     per-layer limits (src/models/qwen4exp/cli/options.cpp:33-39).
-                      # Determinism rides on --diag-fixed-experts (no expert is ever in VRAM: the CPU
-                      # pool computes every row, so the residency-dependent dispatch cannot flip) +
-                      # --reproducible (fixed costs) + greedy + fixed LCG weights, in one process.
-                      "--spec", "0", "--diag-fixed-experts", "--reproducible", *extra], log)
+        args = [engine, "--model", model, "--serve", "--max-running", "4", "--lora-root", str(bank),
+                "--prompt-cache", "4", "--prompt-cache-root", "2048", "--conversation-cache-mib", "0",
+                "--turn-token", "9", "--max-context", "8192",
+                # Two flags inherited from the deepseek pattern are invalid for qwen4 and were
+                # dropped after box diagnosis (each exits 2 before READY):
+                #   --no-prompt-skip: prompt-skip tiers are deepseek41-only; qwen4exp's flag
+                #     table has no row ("unknown argument").
+                #   --diag-tier-frozen: qwen4exp's resolve_model_options rejects every
+                #     diag-tier-* flag -- its expert cache sets a total slot count, not
+                #     per-layer limits (src/models/qwen4exp/cli/options.cpp:33-39).
+                # Determinism rides on --diag-fixed-experts (no expert is ever in VRAM: the CPU
+                # pool computes every row, so the residency-dependent dispatch cannot flip) +
+                # --reproducible (fixed costs) + greedy + fixed LCG weights, in one process.
+                "--diag-fixed-experts", "--reproducible"]
+        # The item-3 default is one-token windows.  Item-4's G3 re-runs this scenario with the drafter on
+        # by passing --drafter dflash2 --spec 8 in `extra`; the hardcoded --spec 0 would collide with it,
+        # so it yields whenever extra carries a spec of its own.
+        if "--spec" not in extra:
+            args += ["--spec", "0"]
+        args += list(extra)
+        eng = Engine(args, log)
         try:
             eng.send("LORA LOAD 1 A")
             assert eng.read() == "LORA OK 1"

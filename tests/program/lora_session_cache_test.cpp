@@ -420,7 +420,7 @@ void run_batch_cross_slot(bool lora, int cache) {
         // Slot 0 is a source for the base too - the exclusion is scoped-guarded, not universal.
         rt.bs[0].cached = true;
         rt.bs[0].ids = seq(1000, 1301);
-        rt.bs[0].checks.push_back(checkpoint(seq(1000, 1061)));
+        rt.bs[0].checks.push_back(checkpoint(seq(1000, 1060)));
         bgen(1, 0, seq(1000, 1251), 60);   // slot 0's checkpoint is a source: resume at 60
         require(rt.bs[1].cached && rt.bs[1].generation == 0, "the slot-0 resume is tagged base");
     }

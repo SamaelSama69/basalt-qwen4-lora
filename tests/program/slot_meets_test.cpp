@@ -204,7 +204,10 @@ void test_slot_start_generation_gate() {
     rt.bs[2].checks = {make_cp(ConvCheckpoint::kTurnEnd, {1, 2, 3})};
     // The restore path's eligible filter (request_restore.cpp), mirrored: the scoped guards are item 3's.
     const auto eligible = [&](bool scoped, uint64_t request_gen) {
-        return [&](int slot, const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs) {
+        // scoped/request_gen are the factory's by-value parameters: capture them BY VALUE (the inner [&]
+        // would capture them by reference and dangle the instant the factory returns - UB). rt/prompt live
+        // in the test frame, so capture them by reference explicitly.
+        return [scoped, request_gen, &rt, &prompt](int slot, const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs) {
             (void) imgs;
             if (scoped && slot == 0) return false;
             if (scoped && rt.bs[(size_t) slot].generation != request_gen) return false;

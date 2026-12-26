@@ -9,14 +9,15 @@ Nothing here is imported by the engine — these are standalone shell/Python scr
 
 ## Launch scripts
 
-All three launch `bin/basalt serve` on port **8990** (the project test port; the official
-Basalt stays on 8989, untouched). Each refuses to start unless ~16 GiB of VRAM is free,
-and runs the engine in the background writing to `/tmp/merged-*.log`.
+All three launch `bin/basalt serve` (the project test port **8990**; the official
+Basalt stays on 8989, untouched — `start-8990-batch.sh` can move to another port with
+`BASALT_PORT` so a gate can run beside a live prod 8990). Each refuses to start unless
+~16 GiB of VRAM is free, and runs the engine in the background writing to `/tmp/merged-*.log`.
 
 | script | purpose | knobs |
 |---|---|---|
 | `start-8990.sh` | **solo** LoRA (`--max-running 1`), Phase 4/5 era | `spec0` \| `spec8` (spec8 = `--drafter dflash2 --spec 8 --prompt-cache 6`) |
-| `start-8990-batch.sh` | **batch** gate launches (multi-slot LoRA) | `MODE SLOTS KV SPEC`, e.g. `spec8 4 int8 8` or `turns 4 k8v4 0` |
+| `start-8990-batch.sh` | **batch** gate launches (multi-slot LoRA) | `MODE SLOTS KV SPEC`, e.g. `spec8 4 int8 8` or `turns 4 k8v4 0`; env `BASALT_PORT`, `EXTRA_ARGS` |
 | `start-8990-prod.sh` | **production** profile: 64 slots, checkpoint pool 8192 MiB | `SLOTS KV`, e.g. `64 int8` |
 
 In batch mode with runtime LoRA the engine auto-disables speculative decoding (policy 2);
@@ -49,6 +50,8 @@ The scripts default to the reference box; override via environment to run elsewh
 |---|---|---|
 | `BASALT_PACK` | `/home/server/Documents/Sham/basalt/models/Qwen4-35B-A3B-NVFP4.basalt` | launch scripts |
 | `LORA_ADAPTERS` | `/home/server/Documents/Sham/basalt-lora-adapters` | launch scripts |
+| `BASALT_PORT` | `8990` | `start-8990-batch.sh` |
+| `EXTRA_ARGS` | *(empty)* | `start-8990-batch.sh` — word-split, appended last (e.g. the item-1 disk-cache pass: `--conversation-cache-dir /tmp/item1-disk-store --conversation-cache-disk-mib 2048 --conversation-cache-disk-min-tokens 0`) |
 | `BASALT_BASE` | `http://127.0.0.1:8990/v1` | gate client |
 | `BASALT_MODEL` | `Qwen4-35B-A3B-AWQ-W4A16` | gate client |
 | `LORA_ADAPTER` | `qwen4-opencode` | gate client |

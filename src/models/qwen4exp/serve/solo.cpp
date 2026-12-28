@@ -228,7 +228,7 @@ Result Engine::solo_window(const Session& slot, const basalt::model::DecodeReque
     // entries (kPromoteMargin), and a saved routing profile also counts every row.
     if (r.n_tokens == ver.series_rows() && !peer.valid() && heat.empty())
         drive.d.usage_weight = (float) ver.solo_max_t() / (float) r.n_tokens;
-    // Item 5: publish this window's generation's LoRA table on the run's stream - ordered with the
+    // Publish this window's generation's LoRA table on the run's stream - ordered with the
     // kernels by the stream, a no-op when the published table already is this generation's.
     if (g.lora && !g.lora->publish(r.generation, ver.stream(), e)) return {Status::Error, e};
     const bool ran = ver.run(r.n_tokens, r.tokens, r.pos, win_pool_fn, win_pool_user, solo_out, e);

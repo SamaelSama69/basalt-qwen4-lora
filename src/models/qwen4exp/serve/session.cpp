@@ -905,13 +905,22 @@ Result Session::prefill_chunk(const basalt::model::PrefillRequest& r) {
     std::string err;
     // Any read that is not beside a round settles the last window's commit first: on a layer split the later stages commit
     // at the settle, and a commit that lands after a read writes the old window into the slot's state (at position 0 it
-    // zeroes it).  Item 5: with more than one generation bound, a BESIDE read would also race the rounds' publishes for
-    // the single published table - it settles too (chunk serialization); single-generation engines keep today's beside
-    // behavior untouched.  The settle leaves the device idle at the read boundary, so the publish needs no stream
-    // ordering (and is a no-op most chunks, the table already being this read's generation).
+    // zeroes it).  With more than one generation bound, a BESIDE read would also race the rounds' publishes for
+    // the single published table - it settles too, and the caller drops `beside` (the read serializes
+    // on the serving thread); single-generation engines keep today's beside behavior untouched.
     const bool multi_gen = e_.g.lora && e_.g.lora->generation_count() > 1;
     if ((!r.beside || multi_gen) && !e_.commit_settle(err)) return {Status::Error, err};
-    if (e_.g.lora && !e_.g.lora->publish(r.generation, nullptr, err)) return {Status::Error, err};
+    if (e_.g.lora) {
+        const bool fresh = e_.g.lora->published() != r.generation;
+        if (!e_.g.lora->publish(r.generation, nullptr, err)) return {Status::Error, err};
+        // The copy lands on the null stream; the read's windows run on nonblocking model streams
+        // with no implicit order to it.  A table that just changed must be visible before any read
+        // kernel launches: sync the publishing stream here, at the read boundary.  The no-op path
+        // (the table already is this read's generation) skips it, so single-generation engines pay
+        // nothing.
+        if (fresh && cudaStreamSynchronize(nullptr) != cudaSuccess)
+            return {Status::Error, "qwen4exp: the LoRA table publish failed to settle"};
+    }
     if (r.pos == 0 && !e_.zero_slot(b_, err, r.n_tokens)) return {Status::Error, err};
     if (!reading_ && !e_.drive.d.usage.empty() && e_.stages.empty()) e_.sp.route_hist_reset();   // counts this prompt's routing for the usage seed
     reading_ = true;

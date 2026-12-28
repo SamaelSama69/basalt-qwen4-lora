@@ -18,6 +18,10 @@ protected:
     bool geni{};
     char* endp{};
     long long max_new{};
+    // The adapter generation captured at parse time.  The runtime's current stamp (select_cache_
+    // generation) is overwritten by the next admission while this request still decodes, so every
+    // window/read/finish stamp reads this copy instead.
+    std::uint64_t lora_gen{};
     float req_temperature{};
     float req_think_temperature{-1.0f};   // think_temp=F: the thinking block's temperature (<0 disables the phase)
     int32_t req_think_close{-1};          // think_close=N: the `</think>` token id (<0 disables the phase)

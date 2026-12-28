@@ -414,7 +414,10 @@ bool Runtime::batch_round() {
             return !ss.empty() && std::all_of(ss.begin(), ss.end(), [&](int b) { return slot_session(b).split_pipeline_capable(); });
         };
         const int cap = !avail.empty() ? slot_session(avail[0]).batch_rows() : 0;
-        if (!avail.empty() && !any_reading && all_pipe_ok(avail)) {
+        // The split pipeline stages one job's card-0 half beside the previous job's card-1 tail: the
+        // published LoRA table is single, so a multi-generation engine never overlaps pipeline stages
+        // (their publishes would race); such rounds take the serial loop, which groups by generation.
+        if (!avail.empty() && !any_reading && all_pipe_ok(avail) && !slot_session(avail[0]).lora_multi_generation()) {
             if (cap <= 0) {
                 // Non-batching split model: pick the next slot round-robin after the in-flight one.
                 const int prev_slot = split_pipe_->cur->slots[0];
@@ -596,8 +599,9 @@ bool Runtime::batch_round() {
     bool confident = false;
     plan_windows(act, n_act, cap, wins, rows, spec_cap, per_slot_cap, confident, n_act, dcost_on);
 
-    // Prime the 2-card split pipeline when >= 2 decoding slots can split into two balanced microbatches.
-    if (n_act >= 2 && !any_reading && all_act_pipe_ok()) {
+    // Prime the 2-card split pipeline when >= 2 decoding slots can split into two balanced microbatches
+    // (never on a multi-generation engine: the overlapped stages would race the single published table).
+    if (n_act >= 2 && !any_reading && all_act_pipe_ok() && !slot_session(act[0]).lora_multi_generation()) {
         const std::vector<std::vector<size_t>> pgroups = split_pipeline_groups(rows, batch_cap);
         if (pgroups.size() == 2) {
             if (!split_pipe_) split_pipe_.reset(new SplitPipe());
@@ -629,6 +633,24 @@ bool Runtime::batch_round() {
 
     std::vector<std::vector<size_t>> groups =
         bandits ? gpolicy.groups(rows, batch_cap, basalt::kernels::kWindowSegsMax) : batch_groups(rows, batch_cap);
+    if (slot_session(act[0]).lora_multi_generation()) {
+        // A window publishes ONE generation's table: split any group whose slots carry different
+        // generations into per-generation groups (slot order within each kept; the parts run in
+        // generation-first-seen order, one after another - the serial loop's groups are jobs like any
+        // other).  Uniform rounds keep their groups untouched.
+        std::vector<std::vector<size_t>> out;
+        for (const auto& g : groups) {
+            std::vector<std::vector<size_t>> parts;
+            for (const size_t i : g) {
+                bool placed = false;
+                for (auto& p : parts)
+                    if (!p.empty() && wins[p[0]].d.generation == wins[i].d.generation) { p.push_back(i); placed = true; break; }
+                if (!placed) parts.push_back({i});
+            }
+            for (auto& p : parts) out.push_back(std::move(p));
+        }
+        groups = std::move(out);
+    }
     if (any_reading) {
         // Forced rows ignore draft shares. Above the model's preferred width the expert plan can change.
         const int prefix_cap = slot_session(act[0]).round_rows(1);

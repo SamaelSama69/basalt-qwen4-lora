@@ -47,6 +47,8 @@ public:
     bool deactivate_lora(uint64_t generation, std::string& err) override;
     bool lora_loaded(uint64_t generation) const override;
     bool lora_is_active(uint64_t generation) const override;
+    bool lora_any_active() const override;
+    bool lora_multi_generation() const override;
     void begin_lora_draft(int64_t resume, bool keep_live = false) override;
     void between_requests() override;
     int batch_rows() const override;

@@ -59,6 +59,8 @@ struct TestSession final : ModelSession {
     }
     bool supports_lora() const override { return true; }
     uint64_t lora_generation() const override { return bound; }
+    // The stand-in's live generation is the bound one: keyless text is refused while it holds.
+    bool lora_any_active() const override { return bound != 0; }
     bool unload_lora(uint64_t generation, std::string&) override { return registered.erase(generation) != 0; }
     bool set_lora(uint64_t generation, std::string&) override {
         if (generation && !registered.count(generation)) return false;
@@ -282,6 +284,8 @@ void run_batch(bool lora, int cache) {
         s.on_first_read = [&] {
             require(rt.bs[1].generation == 0 && !rt.bs[1].cached && rt.bs[1].ids.empty(),
                     "the mismatch drop must clear the BSlot and reset its generation before the new read");
+            require(rt.bs[1].req_generation == 3,
+                    "the new request's windows carry its own generation, not the dropped conversation's era");
         };
         rt.in_lines.push_back("BGEN 1 1 lora=3 " + prompt(8));
         require(rt.dispatch() == Flow::next, "keyed BGEN onto a keyless cache failed");

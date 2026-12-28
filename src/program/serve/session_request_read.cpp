@@ -192,7 +192,15 @@ Flow SessionRequest::prepare_image() {
 // Positions at..to: text through the model's prompt path, or a short part before the last token as decode windows,
 // pictures as rows, then the checkpoint of a turn or root part.
 Flow SessionRequest::read_to(int64_t to) {
-    if (at == read_from) rt_.prefault_during_prefill(n, rt_.active_slot());
+    if (at == read_from) {
+        rt_.prefault_during_prefill(n, rt_.active_slot());
+        // The slot's windows stamp their generation from req_generation (slot_window): every request
+        // takes its slot through a read, so stamp it here too - covering the auto-slot GEN path and
+        // resumed reads the admission-time stamp cannot see.  The conversation-era `generation`
+        // stays untouched (restore scoping reads it; finish stamps it).
+        const int rslot = rt_.active_slot();
+        if (rslot >= 0 && (size_t) rslot < rt_.bs.size()) rt_.bs[(size_t) rslot].req_generation = lora_gen;
+    }
     // The checkpoint this part ends with. A turn checkpoint the model may save behind its read end is read past to the
     // last prompt token: the cut would leave a short part of its own (with the model's own chunking, same rows, same bits).
     int64_t ck_to = part_checkpoint(to) ? to : -1;
@@ -268,7 +276,7 @@ Flow SessionRequest::read_to(int64_t to) {
         BSlot& sl = rt_.bs[(size_t) yield_slot];
         sl.ids.assign(ids32.begin(), ids32.begin() + at);
         sl.cached = true;
-        sl.generation = runtime_.request_lora_generation;   // Phase 5: the partial read's adapter generation
+        sl.generation = lora_gen;   // the partial read's adapter generation
         sl.partial = true;
         sl.partial_from0 = read_from == 0 || resumed_from0;
         sl.partial_chunk = chunk_rows;
@@ -356,7 +364,7 @@ Flow SessionRequest::read_to(int64_t to) {
             pr.tokens = ids32.data() + at;
             pr.n_tokens = (int) (end - at);
             pr.pos = at;
-            pr.generation = rt_.request_lora_generation;   // item 5: the read publishes this request's generation
+            pr.generation = lora_gen;   // the read publishes this request's generation
             pr.total_tokens = (int) (n - 1 - at);
             pr.rows_after = to - end;
             pr.more = end < n - 1;
@@ -398,7 +406,7 @@ Flow SessionRequest::read_to(int64_t to) {
             pr.tokens = ids32.data() + at;
             pr.n_tokens = (int) (end - at);
             pr.pos = at;
-            pr.generation = rt_.request_lora_generation;   // item 5: the read publishes this request's generation
+            pr.generation = lora_gen;   // the read publishes this request's generation
             pr.total_tokens = (int) (n - 1 - at);
             pr.rows_after = to - end;
             pr.more = end < n - 1;
@@ -418,8 +426,10 @@ Flow SessionRequest::read_to(int64_t to) {
             const auto start = Clock::now();
             chunk_start = start;
             // beside running slots the chunk reads while their windows go on (read_beside); alone, or a chunk shorter than
-            // the model reads beside, it reads at once and the windows run after it
-            const bool beside = gs.beside;
+            // the model reads beside, it reads at once and the windows run after it.  More than one
+            // generation bound: the single published table cannot serve two adapters across
+            // concurrent streams, so the read serializes on this thread instead.
+            const bool beside = gs.beside && !rt_.session().lora_multi_generation();
             pr.between = gs.between;
             pr.others = rt_.batch_running();
             bool failed = false;
@@ -583,7 +593,7 @@ bool SessionRequest::yield_admission() {
     sb.imgs = runtime_.imgs_below(runtime_.req_imgs, at);
     sb.cvec = runtime_.cvec_cached;
     sb.cached = true;
-    sb.generation = runtime_.request_lora_generation;   // Phase 5: the partial read's adapter generation
+    sb.generation = lora_gen;   // the partial read's adapter generation
     sb.partial = true;
     sb.partial_from0 = read_from == 0 || resumed_from0;
     sb.partial_prompt = ids32;
@@ -646,7 +656,7 @@ Flow SessionRequest::read_windows(int64_t to, int fw) {
         d.tokens = ids32.data() + at;
         d.n_tokens = keep;
         d.pos = at;
-        d.generation = rt_.request_lora_generation;   // item 5: the read windows publish this request's generation
+        d.generation = lora_gen;   // the read windows publish this request's generation
         d.next_token = &pick;
         mark_first_phase(FirstTokenTiming::Other);
         basalt::model::Result r = s->decode_window(d);

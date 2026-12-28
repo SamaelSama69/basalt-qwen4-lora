@@ -89,7 +89,7 @@ std::string change(const std::string& line, const std::string& root, uint64_t& l
         if (!session.load_lora(gen, path, err)) return "LORA ERR " + reason(err);
         last = gen;
     } else {
-        // Item 5: an ACTIVE generation that coexists with the selection deactivates first (it is
+        // An ACTIVE generation that coexists with the selection deactivates first (it is
         // not the engine-wide selection, so no detach is owed to it); the detach-and-release path
         // below is unchanged for the selected generation.
         if (session.lora_is_active(gen) && !session.deactivate_lora(gen, err)) return "LORA ERR " + reason(err);

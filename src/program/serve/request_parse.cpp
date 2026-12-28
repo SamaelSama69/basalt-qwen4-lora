@@ -317,33 +317,32 @@ Flow Request::parse() {
         return Flow::next;
     }
     if (!runtime_.o.lora_root.empty()) {
-        // Single-active-generation validation (Phase 5 policy 1): the bank's selection is engine-wide.
-        // A same-generation bind is a no-op (safe even mid-batch).  In MULTI-SLOT mode (batch > 1; batch 1
-        // and 0 are solo - the FIFO serializes them and a keyless request may run the base model) any
-        // other transition is a mixed window: a keyless TEXT request while an adapter generation is
-        // selected is refused outright (the most likely cause is a client omitting the key - failing
-        // loudly beats silently serving the base model); an image request cannot carry a key (text-only),
-        // and any other generation switch rewrites the shared descriptor arena, so both are busy-gated:
-        // refused while slots decode (the arena rewrite must not race an in-flight replay), allowed once
-        // drained.
+        lora_gen = req_lora;   // captured now: later admissions overwrite the runtime's current stamp
+        if (runtime_.admit_slot >= 0 && (size_t) runtime_.admit_slot < runtime_.bs.size())
+            runtime_.bs[(size_t) runtime_.admit_slot].req_generation = lora_gen;
+        // Multi-select admission: a keyed request for a LOADED generation COEXISTS with the
+        // engine-wide selection - activate it (its factors are resident; every window publishes
+        // its generation's table, stream-ordered) instead of switching engine-wide.  No drain gate
+        // is owed: the publish is per window, and the request's generation stamp drives it.  The
+        // selection is never set in this mode, so the keyless TEXT refusal gates on the ACTIVE set
+        // (loud beats silent: a keyless text request would serve the base model while an adapter
+        // generation is live); before the first keyed request, keyless runs the base.  Image
+        // requests cannot carry a key and run as the base group (generation 0).  A keyed request
+        // for an UNLOADED generation would rewrite the shared arena on bind: refused while slots
+        // decode, allowed once drained (as before).
         const uint64_t selected = runtime_.slot_session(0).lora_generation();
-        // Item 5 multi-select: a keyed request for a LOADED generation that differs from the
-        // engine-wide selection COEXISTS - activate it (its factors are resident; every window
-        // publishes its generation's table, stream-ordered) instead of switching engine-wide.
-        // No busy-gate is owed: the publish is per window, and the slot's generation tag drives
-        // it.  Single-load engines never take this path (their req_lora is either the selection
-        // - a no-op select - or not loaded, which stays the legacy refusal).
         const bool multi = req_lora != 0 && req_lora != selected && runtime_.slot_session(0).lora_loaded(req_lora);
-        if (runtime_.o.batch > 1 && selected != req_lora && !multi) {
-            if (req_lora == 0 && !geni) {
-                std::printf("ERR lora: batch mode runs one adapter generation (generation %llu is selected); "
-                            "a text request without a lora key would run the base model - send the key, or "
-                            "unload the adapter\n", (unsigned long long) selected);
+        if (runtime_.o.batch > 1 && !multi) {
+            if (req_lora == 0 && !geni && runtime_.slot_session(0).lora_any_active()) {
+                std::printf("ERR lora: batch mode runs one adapter generation at a time and a LoRA "
+                            "generation is active - a text request without a lora key would run the "
+                            "base model - send the key, or unload the adapter\n");
                 return Flow::next;
             }
-            if (runtime_.batch_on()) {
-                std::printf("ERR lora: generation switch refused - the engine is decoding (generation %llu is "
-                            "selected); retry when the slots drain\n", (unsigned long long) selected);
+            if (req_lora != 0 && !runtime_.slot_session(0).lora_loaded(req_lora) && runtime_.batch_on()) {
+                std::printf("ERR lora: generation %llu is not loaded and the engine is decoding - "
+                            "retry when the slots drain, or load the adapter first\n",
+                            (unsigned long long) req_lora);
                 return Flow::next;
             }
         }

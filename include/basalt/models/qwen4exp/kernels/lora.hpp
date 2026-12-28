@@ -1,5 +1,5 @@
 // Qwen4 LoRA: the engine's adapter state. Device memory is separate from the packed base weights.
-// Single-select engines bind one adapter (bind); multi-select engines (item 5) co-reside several
+// Single-select engines bind one adapter (bind); multi-select engines co-reside several
 // generations' factors and publish the one a window needs (bind_gen + publish).
 #pragma once
 
@@ -38,7 +38,7 @@ public:
     // The single-select path: upload + publish + full device joins (today's semantics, byte-for-byte).
     bool bind(const Adapter* adapter, std::string& err);
 
-    // ---- Multi-generation serving (item 5).  bind_gen uploads `adapter`'s factors into `gen`'s own
+    // ---- Multi-generation serving.  bind_gen uploads `adapter`'s factors into `gen`'s own
     // arena (allocated on first use, capacity_ bytes each - MiB-scale for QSA-only adapters) and its
     // device table copy; it does NOT publish.  publish switches the STABLE published table (the one
     // captured graphs read at replay) to `gen`'s - a small stream-ordered device-to-device copy plus
@@ -51,8 +51,7 @@ public:
     bool publish(uint64_t gen, void* stream, std::string& err);
     bool unload_gen(uint64_t gen, std::string& err);
     uint64_t published() const { return published_; }
-    bool has_gen(uint64_t gen) const;
-    size_t generation_count() const { return gens_.size(); }   // bound generations (item 5 multi-select)
+    size_t generation_count() const { return gens_.size(); }   // bound generations
 
     // Graphs keep a stable device descriptor even when no adapter is selected. Only eager
     // execution can skip a layer on the host's current rank.

@@ -23,7 +23,7 @@ namespace cpu = basalt::kernels::cpu;
 bool refuse_map = false, mapped = false, pin_limit = false;
 int failed_uploads = 0, binds = 0, gen_binds = 0;
 const Adapter* bound = nullptr;
-std::map<std::uint64_t, const Adapter*> gen_bound;   // item 5: the mock's co-resident generations
+std::map<std::uint64_t, const Adapter*> gen_bound;   // the mock's co-resident generations
 
 void require(bool ok, const std::string& msg) {
     if (!ok) throw std::runtime_error(msg);
@@ -140,9 +140,9 @@ void test(const std::string& ordinary, const std::string& first, const std::stri
             err.find("--no-pool") != std::string::npos, "routed generation without expert pool");
 }
 
-// Item 5 slice 2: the multi-select bank - ordinary factors co-resident from load, routed lazy at
-// activate, one routed generation at a time (the mapped window is single), the active set gates
-// unload, deactivate frees.  Legacy select/selected semantics are pinned by test()/test_budget().
+// The multi-select bank: ordinary factors co-resident from load, routed lazy at activate (the
+// mapped window is single and a routed generation runs alone), the active set gates unload,
+// deactivate frees.  Legacy select/selected semantics are pinned by test()/test_budget().
 void test_multi() {
     Fixtures f;
     const auto ordinary = f.write(false);
@@ -162,14 +162,21 @@ void test_multi() {
     require(!b.unload(1, err) && err.find("active") != std::string::npos, "active generation must not unload");
     require(b.deactivate(1, err) && !b.is_active(1), "deactivate leaves the set");
     require(b.unload(1, err), "deactivated generation unloads");
-    // Routed: lazy bind at activate; one routed generation active at a time.
+    // Routed: lazy bind at activate; the mapped window is single and a routed generation runs
+    // alone - no other generation (routed or QSA) co-selects with it.
     require(b.load(2, routed, err) && gen_binds == 1, "routed factors bind lazily, not at load");
     require(b.activate(2, err) && gen_binds == 2, "routed activate binds");
     require(b.load(3, routed, err), "second routed load (loaded, not yet active)");
     require(!b.activate(3, err) && err.find("one at a time") != std::string::npos, "second routed active refused");
-    require(b.deactivate(2, err) && b.activate(3, err), "routed handover");
-    require(b.deactivate(3, err) && b.unload(2, err) && b.unload(3, err), "routed teardown");
-    std::puts("lora bank multi-select: load-time ordinary bind, lazy routed, one-routed policy OK (mock CUDA)");
+    require(b.load(4, ordinary, err), "QSA load beside routed");
+    require(!b.activate(4, err) && err.find("routed") != std::string::npos, "QSA co-select with routed refused");
+    require(b.deactivate(2, err), "deactivate routed");
+    require(b.activate(4, err), "QSA activates alone");
+    require(!b.activate(3, err) && err.find("one at a time") != std::string::npos, "routed refused while QSA active");
+    require(b.deactivate(4, err), "deactivate QSA");
+    require(b.activate(3, err), "routed handover");
+    require(b.deactivate(3, err) && b.unload(2, err) && b.unload(3, err) && b.unload(4, err), "routed teardown");
+    std::puts("lora bank multi-select: load-time ordinary bind, lazy routed, routed-alone policy OK (mock CUDA)");
 }
 
 void test_budget() {
@@ -253,7 +260,7 @@ bool Device::bind(const Adapter* a, std::string& err) {
     bound = a;
     return true;
 }
-// Item 5 mock: the co-resident generation arenas (idempotent, as the real Device is).
+// Mock: the co-resident generation arenas (idempotent, as the real Device is).
 bool Device::bind_gen(std::uint64_t gen, const Adapter* a, std::string&) {
     if (gen_bound.count(gen)) return true;
     ++gen_binds;
@@ -264,7 +271,6 @@ bool Device::unload_gen(std::uint64_t gen, std::string&) {
     gen_bound.erase(gen);
     return true;
 }
-bool Device::has_gen(std::uint64_t gen) const { return gen_bound.count(gen) != 0; }
 bool Device::publish(std::uint64_t gen, void*, std::string&) { published_ = gen; return true; }
 }  // namespace basalt::models::qwen4exp::lora
 

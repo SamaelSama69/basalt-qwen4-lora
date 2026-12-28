@@ -552,6 +552,11 @@ public:
         // (or a preempted slot's swap/swap_state RAM copy) were produced under.  Restore offers a slot's
         // conversation only to a request of the same generation; a mismatch drops it cold.  0 = base model.
         uint64_t generation = 0;
+        // The generation the slot's CURRENT request publishes through its windows: stamped when the
+        // request takes the slot (admission, read start).  Distinct from `generation` above (the
+        // conversation's era - restore scoping and finish bookkeeping read that): a mismatch drop
+        // leaves the era field at the old conversation while the new request's windows carry theirs.
+        uint64_t req_generation = 0;
         // the checkpoint its prompt read took at the last turn boundary (the history before the new turn's header): a
         // client's next turn renders the history again without this reply's thinking, so it matches the slot's
         // tokens only up to there - the slot's K/V up to it plus this state continue from it

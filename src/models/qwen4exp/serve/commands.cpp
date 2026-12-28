@@ -42,7 +42,7 @@ bool Session::set_lora(uint64_t generation, std::string& err) {
     return e_.lora_bank->select(generation, err);
 }
 
-// Item 5 multi-select: the bank's active set - no engine-wide switch, the windows publish per
+// Multi-select: the bank's active set - no engine-wide switch, the windows publish per
 // generation.  Single-select engines never take these paths (admission only activates a loaded
 // generation that differs from the selection).
 bool Session::activate_lora(uint64_t generation, std::string& err) {
@@ -63,6 +63,8 @@ bool Session::deactivate_lora(uint64_t generation, std::string& err) {
 
 bool Session::lora_loaded(uint64_t generation) const { return e_.lora_bank && e_.lora_bank->is_loaded(generation); }
 bool Session::lora_is_active(uint64_t generation) const { return e_.lora_bank && e_.lora_bank->is_active(generation); }
+bool Session::lora_any_active() const { return e_.lora_bank && !e_.lora_bank->active_set().empty(); }
+bool Session::lora_multi_generation() const { return e_.g.lora && e_.g.lora->generation_count() > 1; }
 
 void Session::begin_lora_draft(int64_t resume, bool keep_live) {
     // Includes base requests and exact hits with no prefill. Discard both the slot

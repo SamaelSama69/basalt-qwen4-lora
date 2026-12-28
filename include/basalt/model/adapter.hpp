@@ -133,7 +133,7 @@ struct DecodeRequest {
     const int32_t* tokens = nullptr;  ///< window of tokens, row 0 is the next position
     int n_tokens = 0;
     int64_t pos = 0;
-    /// The adapter generation this request's rows carry (item 5): the engine groups a batch window's
+    /// The adapter generation this request's rows carry: the engine groups a batch window's
     /// rows by it and publishes that generation's LoRA table before the run (0 = base).  The batch
     /// driver stamps it from the slot's tag; a solo request stamps its own.
     std::uint64_t generation = 0;
@@ -179,7 +179,7 @@ struct PrefillRequest : PrefillCallbacks {
     const int32_t* tokens = nullptr;
     int n_tokens = 0;
     int64_t pos = 0;
-    /// The adapter generation this read's rows carry (item 5): the engine publishes that generation's
+    /// The adapter generation this read's rows carry: the engine publishes that generation's
     /// LoRA table before the read's kernels (0 = base).  Same carrier role as DecodeRequest's.
     std::uint64_t generation = 0;
     /// Positions between these tokens and the read's stop, -1 unknown. State is saved or resumed only at that stop: a model
@@ -206,16 +206,22 @@ public:
     /// Runtime LoRA, opt-in. The server serializes all changes and requests. Positive generations are
     /// immutable host adapters. Binding 0 selects the unmodified model. No unsupported model accepts a load.
     virtual bool supports_lora() const { return false; }
-    // Item 5 multi-select: activate/deactivate a LOADED generation without an engine-wide switch -
+    // Multi-select: activate/deactivate a LOADED generation without an engine-wide switch -
     // the windows publish per generation (DecodeRequest/PrefillRequest carry it).  Defaults keep
     // single-select engines exactly as they are.
     virtual bool activate_lora(uint64_t, std::string&) { return false; }
     virtual bool deactivate_lora(uint64_t, std::string&) { return false; }
     virtual bool lora_loaded(uint64_t) const { return false; }
     virtual bool lora_is_active(uint64_t) const { return false; }
-    /// The generation the engine currently has selected (0 = base). Under single-active-generation batch mode
-    /// (Phase 5) this is the authoritative state request binds are validated against: the selection is
-    /// engine-global, not per-session.
+    /// Any generation active (admitted by a keyed request): the loud-beats-silent keyless policy
+    /// refuses keyless text while this holds.
+    virtual bool lora_any_active() const { return false; }
+    /// More than one generation bound (co-resident arenas): the single published table cannot
+    /// serve two adapters across concurrent streams, so reads serialize with the rounds.
+    virtual bool lora_multi_generation() const { return false; }
+    /// The generation the engine currently has selected (0 = base).  A multi-select engine leaves
+    /// it at 0 - requests carry their generation and windows publish per generation; the selection
+    /// is only the single-select flows' binding state.
     virtual uint64_t lora_generation() const { return 0; }
     virtual bool load_lora(uint64_t, const std::string&, std::string&) { return false; }
     virtual bool unload_lora(uint64_t, std::string&) { return false; }

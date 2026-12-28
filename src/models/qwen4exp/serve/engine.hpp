@@ -1,6 +1,8 @@
 // src/models/qwen4exp/serve/engine.hpp - Flash-Next's serving state, ordered by resource lifetime.
 #pragma once
 
+#include <atomic>
+
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "../../../program/serve/state.hpp"
 #include "runtime_figures.hpp"
@@ -449,8 +451,20 @@ private:
         int32_t out[basalt::kernels::kVerifyMaxT] = {};
         int rows{};
         int segs{};
-        bool commit_open{};
+        std::atomic<bool> commit_open{false};   ///< the read worker and the serving thread settle beside each other: one lands it
         bool unkept{};   ///< a staged window of this chain is not kept yet (decode_kept): its verifiers and picks are still read
+        // The atomic member deletes the implicit assignment; the engine resets chains by assigning
+        // an initialized temporary (verify.cpp's setup, kv.cpp's pipe-off path).
+        Chain& operator=(const Chain& o) {
+            v0 = o.v0;
+            v1 = o.v1;
+            for (int i = 0; i < basalt::kernels::kVerifyMaxT; ++i) out[i] = o.out[i];
+            rows = o.rows;
+            segs = o.segs;
+            commit_open = o.commit_open.load();
+            unkept = o.unkept;
+            return *this;
+        }
     };
     Chain chains_[2]{};
     Chain& chain(int c) { return chains_[c & 1]; }

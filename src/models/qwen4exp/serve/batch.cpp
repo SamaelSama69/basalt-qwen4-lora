@@ -202,7 +202,7 @@ bool Engine::round_begin(int running, std::string& e) {
 // commit lands first; each row's pick goes to win_out.  The window is two halves: s0 runs settle, the rings, the slot
 // tables and the card-0 stage; s1 runs the stages after it (the chain's tail) and the counters.
 bool Engine::slot_windows(Session* const* ss, const basalt::model::DecodeRequest* reqs, int n, std::string& e) {
-    // Item 5: one window per generation group - the LoRA table publish is window-global, so a mixed
+    // One window per generation group - the LoRA table publish is window-global, so a mixed
     // window cannot serve two adapters.  A single distinct generation (the common case: every engine
     // that loads one adapter, and every solo window) takes today's exact path; the publish inside s0
     // is a no-op when the published table already is that generation's.
@@ -328,7 +328,7 @@ bool Engine::slot_windows_s0(Session* const* ss, const basalt::model::DecodeRequ
     w.n = n;
     w.R = R;
     w.w0 = Clock::now();
-    // Item 5: every row of this window carries one generation (the caller groups by it) - publish that
+    // Every row of this window carries one generation (the caller groups by it) - publish that
     // generation's LoRA table on the run's stream before the kernels; a no-op when it is already
     // published, so the single-generation path pays nothing.
     if (g.lora && n > 0 && !g.lora->publish(reqs[0].generation, ch.v0->stream(), e)) return false;
@@ -393,8 +393,8 @@ bool Engine::commit_settle(std::string& e) {
 
 bool Engine::commit_settle(int c, std::string& e) {
     Chain& ch = chain(c);
-    if (!ch.commit_open) return true;
-    ch.commit_open = false;
+    // One thread lands the open commit: the read worker settles beside the serving thread's rounds.
+    if (!ch.commit_open.exchange(false)) return true;
     const Clock::time_point c0 = Clock::now();
     const bool ok = ch.v0->commit_slots_end(e);
     if (!ok && df_on) df_settle_failed_gen_ = dflash2.launch_gen();

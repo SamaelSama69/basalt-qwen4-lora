@@ -110,14 +110,14 @@ bool Bank::load(std::uint64_t generation, const std::string& dir, std::string& e
         entries_.emplace(generation, Entry{std::move(adapter), ordinary + routed, routed != 0});
         host_bytes_ += ordinary + routed;
         if (routed) ++routed_count_;
-        // Item 5: ordinary factors are co-resident from load (their own arena, uploaded once); a routed
+        // Ordinary factors are co-resident from load (their own arena, uploaded once); a routed
         // generation binds at activate (the mapped host window is single - at most one routed active).
         if (!routed && !device_.bind_gen(generation, &entries_.at(generation).adapter, err)) {
+            // This generation is ordinary: it never incremented routed_count_ and never reserved the
+            // mapped window, so the rollback must not touch either (a routed generation's window is
+            // someone else's to release).
             entries_.erase(generation);
             host_bytes_ -= ordinary + routed;
-            if (routed_count_) --routed_count_;
-            std::string ignored;
-            if (!routed_count_) (void) device_.release_routed(ignored);
             return false;
         }
     } catch (const std::exception& e) {
@@ -152,7 +152,7 @@ bool Bank::unload(std::uint64_t generation, std::string& err) {
     }
     host_bytes_ -= it->second.bytes;
     entries_.erase(it);
-    // Item 5: free the generation's device arena + table (a routed generation that never activated
+    // Free the generation's device arena + table (a routed generation that never activated
     // was never bind_gen'd; unload_gen on an unknown generation is a no-op).
     if (!device_.unload_gen(generation, err)) return false;
     return true;
@@ -170,10 +170,19 @@ bool Bank::activate(std::uint64_t generation, std::string& err) {
         return false;
     }
     if (it->second.routed) {
-        // v1: at most one routed generation active at a time (the mapped host window is single).
+        // v1: the mapped host window is single AND a routed generation runs alone - no other
+        // generation (routed or QSA) co-selects with it.
+        for (std::uint64_t other : active_)
+            if (other != generation && entries_.count(other)) {
+                err = "routed LoRA adapters are one at a time and run alone (generation " +
+                      std::to_string(other) + " is active)";
+                return false;
+            }
+    } else {
         for (std::uint64_t other : active_)
             if (other != generation && entries_.count(other) && entries_.at(other).routed) {
-                err = "routed LoRA adapters are one at a time (generation " + std::to_string(other) + " is active)";
+                err = "a routed LoRA adapter is active (generation " + std::to_string(other) +
+                      "); QSA adapters cannot co-select with it";
                 return false;
             }
     }

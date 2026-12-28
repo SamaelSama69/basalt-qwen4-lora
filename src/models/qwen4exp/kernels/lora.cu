@@ -112,7 +112,7 @@ __global__ void expand_kernel(const Slot* slot, const float* z, Y* y, int out) {
 }
 }  // namespace
 
-// One co-resident adapter's factor arena + descriptor table (item 5).  The arena holds the ordinary
+// One co-resident adapter's factor arena + descriptor table.  The arena holds the ordinary
 // factors at distinct offsets; routed factors use the shared mapped window (v1: one routed generation
 // at a time - bank policy).  table_dev is the publish source; the published table in slots_ is what
 // captured graphs read at replay (lora.hpp: "graphs keep a stable device descriptor").
@@ -135,11 +135,6 @@ DeviceGeneration* Device::get_gen(uint64_t gen) {
     gens_.push_back(std::make_unique<DeviceGeneration>());
     gens_.back()->gen = gen;
     return gens_.back().get();
-}
-
-bool Device::has_gen(uint64_t gen) const {
-    for (const auto& g : gens_) if (g->gen == gen) return true;
-    return false;
 }
 
 Device::Device() = default;
@@ -239,11 +234,41 @@ bool Device::init(core::ModelGeometry& g, std::string& err, size_t reserve_bytes
         !check(cudaMalloc(&slots_, overhead() + capacity_), "reserve", err) ||
         // Commit the entire arena before the expert cache reads free VRAM, even on a demand-paged device.
         !check(cudaMemset(slots_, 0, overhead() + capacity_), "initialize reserve", err) ||
-        // The base table's device copy (publish(0) source for generation-less groups, item 5).
+        // The base table's device copy (publish(0) source for generation-less groups).
         !check(cudaMalloc(&base_dev_, sizeof(Descriptors)), "reserve base table", err) ||
         !check(cudaMemset(base_dev_, 0, sizeof(Descriptors)), "zero base table", err) || !bind(nullptr, err))
         return false;
     g.lora = this;
+    return true;
+}
+
+// Shared by bind() and bind_gen(): every projection is validated against the geometry and the
+// table's slot, and the descriptor entry is filled (the factor arena walks with `at`).  The error
+// strings are the two callers' shared contract.
+static bool fill_table_descriptors(const Adapter& adapter, Descriptors& table, float*& at, std::string& err) {
+    for (const auto& p : adapter.projections) {
+        if (p.target == Target::ExpertDown) {
+            if (p.layer < 0 || p.layer >= kLayers || table.routed[p.layer].rank ||
+                p.rank < 1 || p.rank > kRank || !(p.scale > 0) || !std::isfinite(p.scale) ||
+                p.in != kA3b.ff || p.out != kHidden ||
+                p.a.size() != (size_t) RoutedTable::experts * p.rank * p.in ||
+                p.b.size() != (size_t) RoutedTable::experts * p.rank * p.out) {
+                err = "Qwen4 LoRA: invalid or duplicate routed projection on layer " + std::to_string(p.layer);
+                return false;
+            }
+            table.routed[p.layer].rank = p.rank;
+            continue;
+        }
+        const int i = slot_of(p.layer, p.target);
+        if (i < 0 || table.ordinary[i].rank || p.rank < 1 || p.rank > kRank || !(p.scale > 0) || !std::isfinite(p.scale) ||
+            p.in != inputs(p.target) || p.out != outputs(p.target) ||
+            p.a.size() != (size_t) p.rank * p.in || p.b.size() != (size_t) p.rank * p.out) {
+            err = "Qwen4 LoRA: invalid or duplicate projection on layer " + std::to_string(p.layer);
+            return false;
+        }
+        table.ordinary[i] = {at, at + p.a.size(), p.scale, p.rank};
+        at += p.a.size() + p.b.size();
+    }
     return true;
 }
 
@@ -267,29 +292,7 @@ bool Device::bind(const Adapter* adapter, std::string& err) {
             err = "Qwen4 LoRA: expert factors exceed the mapped host window";
             return false;
         }
-        for (const auto& p : adapter->projections) {
-            if (p.target == Target::ExpertDown) {
-                if (p.layer < 0 || p.layer >= kLayers || table.routed[p.layer].rank ||
-                    p.rank < 1 || p.rank > kRank || !(p.scale > 0) || !std::isfinite(p.scale) ||
-                    p.in != kA3b.ff || p.out != kHidden ||
-                    p.a.size() != (size_t) RoutedTable::experts * p.rank * p.in ||
-                    p.b.size() != (size_t) RoutedTable::experts * p.rank * p.out) {
-                    err = "Qwen4 LoRA: invalid or duplicate routed projection on layer " + std::to_string(p.layer);
-                    return false;
-                }
-                table.routed[p.layer].rank = p.rank;
-                continue;
-            }
-            const int i = slot_of(p.layer, p.target);
-            if (i < 0 || table.ordinary[i].rank || p.rank < 1 || p.rank > kRank || !(p.scale > 0) || !std::isfinite(p.scale) ||
-                p.in != inputs(p.target) || p.out != outputs(p.target) ||
-                p.a.size() != (size_t) p.rank * p.in || p.b.size() != (size_t) p.rank * p.out) {
-                err = "Qwen4 LoRA: invalid or duplicate projection on layer " + std::to_string(p.layer);
-                return false;
-            }
-            table.ordinary[i] = {at, at + p.a.size(), p.scale, p.rank};
-            at += p.a.size() + p.b.size();
-        }
+        if (!fill_table_descriptors(*adapter, table, at, err)) return false;
         if (routed && !reserve_routed(err)) return false;
     }
 
@@ -326,7 +329,7 @@ bool Device::bind(const Adapter* adapter, std::string& err) {
     return true;
 }
 
-// ---- multi-generation serving (item 5): co-resident arenas + per-generation tables + stream-ordered publish.
+// ---- multi-generation serving: co-resident arenas + per-generation tables + stream-ordered publish.
 
 bool Device::bind_gen(uint64_t gen, const Adapter* adapter, std::string& err) {
     int current = -1;
@@ -354,29 +357,7 @@ bool Device::bind_gen(uint64_t gen, const Adapter* adapter, std::string& err) {
     Descriptors table{};
     RoutedTable host{};
     float* at = g->arena;
-    for (const auto& p : adapter->projections) {
-        if (p.target == Target::ExpertDown) {
-            if (p.layer < 0 || p.layer >= kLayers || table.routed[p.layer].rank ||
-                p.rank < 1 || p.rank > kRank || !(p.scale > 0) || !std::isfinite(p.scale) ||
-                p.in != kA3b.ff || p.out != kHidden ||
-                p.a.size() != (size_t) RoutedTable::experts * p.rank * p.in ||
-                p.b.size() != (size_t) RoutedTable::experts * p.rank * p.out) {
-                err = "Qwen4 LoRA: invalid or duplicate routed projection on layer " + std::to_string(p.layer);
-                return false;
-            }
-            table.routed[p.layer].rank = p.rank;
-            continue;
-        }
-        const int i = slot_of(p.layer, p.target);
-        if (i < 0 || table.ordinary[i].rank || p.rank < 1 || p.rank > kRank || !(p.scale > 0) || !std::isfinite(p.scale) ||
-            p.in != inputs(p.target) || p.out != outputs(p.target) ||
-            p.a.size() != (size_t) p.rank * p.in || p.b.size() != (size_t) p.rank * p.out) {
-            err = "Qwen4 LoRA: invalid or duplicate projection on layer " + std::to_string(p.layer);
-            return false;
-        }
-        table.ordinary[i] = {at, at + p.a.size(), p.scale, p.rank};
-        at += p.a.size() + p.b.size();
-    }
+    if (!fill_table_descriptors(*adapter, table, at, err)) return false;
     // Routed factors live in the single mapped host window (v1: the bank keeps at most one routed
     // generation; a second one would overwrite this window's contents).
     bool has_routed = routed > 0;

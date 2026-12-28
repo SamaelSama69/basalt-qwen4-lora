@@ -1,8 +1,8 @@
 # Basalt: runtime LoRA and prefix caching for Qwen4-35B-A3B
 
-Fork of [Basalt (`7e8de8d`)](https://github.com/jesdga95/basalt/commit/7e8de8d2789489b3d27710851edc809abe1d0547) that adds hot-swappable runtime PEFT LoRA adapters (including routed MoE experts) and generation-isolated in-memory prefix caching for `Qwen4-35B-A3B` NVFP4/MXFP8 packs.
+Fork of [Basalt (`7e8de8d`)](https://github.com/jesdga95/basalt/commit/7e8de8d2789489b3d27710851edc809abe1d0547) that adds hot-swappable runtime PEFT LoRA adapters (including routed MoE experts), concurrent batch serving with multiple adapters co-resident, and generation-isolated in-memory prefix caching for `Qwen4-35B-A3B` NVFP4/MXFP8 packs.
 
-Load and unload adapters over HTTP while the server is running, select an adapter per request with `"lora"`, and reuse warm conversation prefixes in memory without leaking KV state across the base model or different adapter loads.
+Load and unload adapters over HTTP while the server is running, select an adapter per request with `"lora"`, serve requests keyed to different adapters concurrently on one batch, and reuse warm conversation prefixes in memory without leaking KV state across the base model or different adapter loads.
 
 ## What this fork supports
 
@@ -20,13 +20,21 @@ Basalt applies low-rank deltas in memory across all four module families of `Qwe
 **Requirements and limits:**
 - Target model: `Qwen4-35B-A3B`, single GPU, expert pool enabled (do not pass `--no-pool`), uniform native `NVFP4` or `MXFP8` experts on every routed target layer.
 - Standard PEFT LoRA only (no DoRA, rsLoRA, adapter bias, vision targets, or `lm_head`).
-- One active text request at a time (`--max-running 1`); additional requests queue.
-- Memory bounds: configurable `1-105 MiB` VRAM for ordinary factors (`--lora-vram-mib`, default `105`; use `--lora-vram-mib 4` for `OpenUncensored`/`nchapman` to free ~100 MiB VRAM / ~197 expert slots on 8 GB GPUs), up to `8` loaded generations and `512 MiB` combined host FP32 factors, and one shared `160 MiB` mapped host window (`cudaHostAllocMapped`) for the active routed adapter.
+- Batch serving: `--max-running N` (N > 1) runs N requests concurrently, each keyed to its adapter; `--max-running 1` keeps the classic single-request path. While any adapter generation is active, a text request without a `"lora"` key is refused (send the key, or unload the adapter); image requests run as base.
+- Memory bounds: configurable `1-105 MiB` VRAM for ordinary factors per generation (`--lora-vram-mib`, default `105`; use `--lora-vram-mib 4` for `OpenUncensored`/`nchapman` to free ~100 MiB VRAM / ~197 expert slots on 8 GB GPUs), up to `8` loaded generations and `512 MiB` combined host FP32 factors, and one shared `160 MiB` mapped host window (`cudaHostAllocMapped`) for the active routed adapter.
+
+### Concurrent multi-adapter serving
+
+- Several adapters stay loaded at once, and requests keyed to different adapters run concurrently in the same batch: window formation groups slots by generation, and each group publishes its own LoRA table on its launching stream (stream-ordered, no device syncs) before its window. There is no engine-wide switch and no drain between adapters.
+- Each co-resident generation owns its factor arena slice and descriptor table; ordinary-factor adapters (attention, GDN, shared expert) upload once at load and co-reside freely.
+- Routed MoE expert adapters keep their single mapped host window: a routed generation co-selects only when alone (otherwise it is refused with a named error; QSA activations are refused while a routed generation is active).
+- The per-request key is honoured end to end: the window that serves a request publishes its generation's table, and conversation/prefix caches stay generation-keyed across the concurrency.
+- Gate-proven: concurrent keyed traffic to two distinct adapters is per-adapter token-identical to each adapter's alone run (identity gate, greedy, repeat-stable baseline), and keyless text is refused while any generation is active.
 
 ### Prefix caching with runtime LoRA
 
 - Every adapter load receives a monotonic process-local `generation` ID (returned in the load response and in the `X-LoRA-Generation` header). Generation `0` is the base model.
-- Live KV state and parked RAM checkpoints are strictly keyed by `generation`. Switching between `base` and an adapter, or unloading and reloading the same adapter name, never reuses another generation's prefix.
+- Live KV state and parked RAM checkpoints are strictly keyed by `generation`. Switching between `base` and an adapter, or unloading and reloading the same adapter name, never reuses another generation's prefix - including while requests to different adapters are in flight concurrently.
 - Disk conversation cache stays disabled in LoRA mode.
 - Direct decoding (`--spec 0` or `--spec 1`) enables in-memory prefix reuse by default.
 - Speculative decoding with prefix reuse requires naming a supported drafter (`--drafter mtp` or `--drafter dflash2`) and explicitly passing a positive `--prompt-cache N`. Uninterrupted same-generation live continuations preserve `DFlash 2` context state automatically; any adapter switch, reload, checkpoint rewind, or parked restore resets speculative state cleanly.
@@ -77,7 +85,7 @@ Use `--drafter dflash2 --spec 8` for peak long-context throughput (`92-113 tok/s
 
 ### Register and select an adapter
 
-Once `[server] weights  loaded` appears, register an adapter while the server is idle:
+Once `[server] weights  loaded` appears, register an adapter (ordinary adapters load under live traffic):
 
 ```sh
 curl -fsS http://127.0.0.1:8080/v1/load_lora_adapter \
@@ -85,7 +93,7 @@ curl -fsS http://127.0.0.1:8080/v1/load_lora_adapter \
   -d '{"lora_name":"OpenUncensored"}'
 ```
 
-Select it per request by adding `"lora": "OpenUncensored"` to `POST /v1/chat/completions` (requests without `"lora"` run the base model; verify `X-LoRA-Generation` in the response headers). Unload via `POST /v1/unload_lora_adapter` with the same JSON body.
+Select it per request by adding `"lora": "OpenUncensored"` to `POST /v1/chat/completions` (keyless text requests are refused while an adapter generation is active - send the key, or unload the adapter; verify `X-LoRA-Generation` in the response headers). Load more than one adapter to serve different keys concurrently. Unload via `POST /v1/unload_lora_adapter` with the same JSON body.
 
 ## Tested adapters
 

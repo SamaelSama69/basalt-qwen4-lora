@@ -8,7 +8,7 @@
 <h1 align="center">Basalt · Qwen4 runtime LoRA on Blackwell</h1>
 
 <p align="center">
-  <b>64 concurrent runtime-LoRA requests on a single GPU — token-exact, crash-free, 256K context.</b><br>
+  <b>64 concurrent runtime-LoRA requests - multi-adapter - on a single GPU - token-exact, crash-free, 256K context.</b><br>
   A merge of the ReGo2552 runtime-PEFT-LoRA fork with the latest upstream Basalt, tuned for a local
   OpenCode coding agent on one RTX PRO 6000 Blackwell.
 </p>
@@ -33,9 +33,10 @@ were closed unmerged ([#1897](https://github.com/jesdga95/basalt/pull/1897),
 [#1481](https://github.com/jesdga95/basalt/pull/1481)). The
 [ReGo2552 fork](https://github.com/ReGo2552/basalt-qwen4-lora) adds hot-swappable runtime PEFT LoRA
 for the Qwen4-35B-A3B family, but caps it at **one active request**. This repo rebases that
-capability onto the **latest** upstream Basalt (post-v0.11.0) and lifts the cap to a
-**single-active-generation 64-slot batch** — so a local OpenCode agent can run many concurrent,
-adapter-keyed requests on one Blackwell card without sacrificing token-exact correctness.
+capability onto the **latest** upstream Basalt (post-v0.11.0) and lifts the cap to a **64-slot
+batch** that serves **multiple adapters concurrently** — per-request keys, per-window table
+publish — so a local OpenCode agent can run many concurrent, adapter-keyed requests across several
+adapters on one Blackwell card without sacrificing token-exact correctness.
 
 ## Demo (real captured output)
 
@@ -65,9 +66,15 @@ Real output from the test suite and the running engine — styled for legibility
 ## Highlights
 
 - **Runtime LoRA on Blackwell** — hot-swappable PEFT adapters for Qwen4-35B-A3B on the Basalt
-  engine, selected **per request** via a `lora` body key. Requests without a key run the base model.
+  engine, selected **per request** via a `lora` body key. Keyless text requests are refused while
+  an adapter generation is active (send the key, or unload the adapter); image requests run as base.
 - **64-way concurrency *with* the adapter** — the fork's design limit was `--max-running 1`; this
   merge delivers a 64-slot batch that stays **token-exact** (`greedy_identity` proves base ≡ adapter).
+- **Concurrent multi-adapter serving** — several adapters stay loaded and co-resident; requests
+  keyed to different adapters interleave in the same batch (each window publishes its generation's
+  LoRA table, stream-ordered — no engine-wide switch, no drain between adapters). Gate-proven:
+  concurrent traffic to two distinct adapters is per-adapter token-identical to each adapter's
+  alone run. Routed-expert adapters keep their single mapped window: one at a time, and alone.
 - **Generation-keyed caching** — conversation cache (RAM + disk tiers) and prefix cache are tagged by
   adapter *generation*, so switching adapters never reuses another generation's KV. **Crash-free**
   generation switching (`switch_probe` gen1→gen4, no IMA).

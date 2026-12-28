@@ -49,6 +49,10 @@ while line := pipe.readline():
             if words[3] == "wrongack":
                 print("LORA OK 0", flush=True)
                 continue
+            if words[3] == "noisy":
+                # traffic lines that share the output queue while the command waits: not acks
+                print("BADM 2 0", flush=True)
+                print("ERR lora: an unrelated request fault", flush=True)
             entries[gen] = words[3][0]
         else:
             assert words[1] == "UNLOAD" and len(words) == 3
@@ -76,7 +80,7 @@ class LoRA(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name) / "LoRA adapters \u0416 \u65e5"
-        for name in ("A", "B", "invalid", "wrongack"):
+        for name in ("A", "B", "invalid", "wrongack", "noisy"):
             d = self.root / name
             d.mkdir(parents=True)
             (d / "adapter_config.json").write_text("{}")
@@ -224,3 +228,11 @@ class LoRA(unittest.TestCase):
         self.call(LOAD, {"lora_name": "wrongack"}, 503)
         self.assertFalse(self.engine.alive())
         self.assertEqual(self.call(LIST)["data"], [])
+
+    def test_traffic_lines_during_ack_wait_are_not_acks(self):
+        # BADM admissions and ERR request faults from other requests share the output queue with
+        # command acks; an unrelated line mid-wait is traffic, not a malformed acknowledgement -
+        # retiring on one retired a healthy engine under any concurrent traffic (the storm).
+        self.call(LOAD, {"lora_name": "noisy"})
+        self.assertTrue(self.engine.alive())
+        self.assertEqual(self.call(LIST)["data"], [{"lora_name": "noisy", "generation": 1}])

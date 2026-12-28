@@ -282,6 +282,13 @@ class EngineControl:
                     continue
                 if line is None:
                     raise EngineDied("the engine ended during a LoRA command")
+                # The shared queue also carries lines the dispatcher does not slot-route - BADM
+                # admissions and ERR request faults from OTHER requests.  Only LORA-prefixed lines
+                # are ack candidates: an unrelated line while this command waits is traffic, not a
+                # malformed acknowledgement (retiring on one retired a healthy engine under any
+                # concurrent traffic - every admission or fault mid-wait ended the engine).
+                if not line.startswith("LORA "):
+                    continue
                 if line.strip() == f"LORA OK {generation}":
                     return
                 if line.startswith("LORA ERR "):

@@ -8,7 +8,7 @@
 <h1 align="center">Basalt · Qwen4 runtime LoRA on Blackwell</h1>
 
 <p align="center">
-  <b>64 concurrent runtime-LoRA requests - multi-adapter - on a single GPU - token-exact, crash-free, 256K context.</b><br>
+  <b>64 concurrent runtime-LoRA requests - multi-adapter - on a single GPU - token-exact, crash-free, 1M context.</b><br>
   A merge of the ReGo2552 runtime-PEFT-LoRA fork with the latest upstream Basalt, tuned for a local
   OpenCode coding agent on one RTX PRO 6000 Blackwell.
 </p>

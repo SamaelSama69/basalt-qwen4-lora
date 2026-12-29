@@ -11,6 +11,7 @@
 // or continued finds its positions again.
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/models/qwen4exp/kernels/lora.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "basalt/models/qwen4exp/vision_geometry.hpp"
 #include "image_refusal.hpp"
@@ -222,11 +223,20 @@ std::vector<Engine::VisImg> Engine::vis_head_imgs(int b, int64_t pos) const {
 
 // ---- the picture rows through the prompt path
 
-Result Engine::slot_embeddings(int b, const float* rows, int n_rows, int64_t pos, basalt::model::ImageGrid grid) {
+Result Engine::slot_embeddings(int b, const float* rows, int n_rows, int64_t pos, basalt::model::ImageGrid grid,
+                               uint64_t generation) {
     if (mrope_host.empty()) return {Status::NotImplemented, "qwen4exp: started without --vision"};
     if (n_rows <= 0) return {};
     if (pos < 0 || pos + n_rows > o.max_context) return {Status::Error, "qwen4exp: the picture passes the context"};
     std::string e;
+    // The rows are read like a text part: publish the request's adapter generation first, syncing the
+    // null-stream table copy at the read boundary (the read windows run on nonblocking model streams).
+    if (g.lora) {
+        const bool fresh = g.lora->published() != generation;
+        if (!g.lora->publish(generation, nullptr, e)) return {Status::Error, e};
+        if (fresh && cudaStreamSynchronize(nullptr) != cudaSuccess)
+            return {Status::Error, "qwen4exp: the LoRA table publish failed to settle"};
+    }
     if (pos == 0 && !zero_slot(b, e, n_rows)) return {Status::Error, e};
     if (pos > 0 && !privatize_slot(b, pos, e)) return {kv_short ? Status::Refused : Status::Error, e};
     std::vector<VisImg> imgs = vis_slot[(size_t) b].imgs;
@@ -494,10 +504,12 @@ void Session::images_done() {
 }
 
 Result Session::prefill_embeddings(const float* rows, int n_rows, int64_t pos, basalt::model::ImageGrid grid,
-                                   const basalt::model::PrefillCallbacks&) {
+                                   const basalt::model::PrefillCallbacks&, uint64_t generation) {
     clear_drawn();
+    std::string e;
+    if (!e_.commit_settle(e)) return {Status::Error, e};
     reading_ = true;
-    return e_.slot_embeddings(b_, rows, n_rows, pos, grid);
+    return e_.slot_embeddings(b_, rows, n_rows, pos, grid, generation);
 }
 
 }  // namespace basalt::models::qwen4exp::serve

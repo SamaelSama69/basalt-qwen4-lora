@@ -47,9 +47,8 @@ class EngineBatch:
         keys = self.sampling_keys(sampling or {})
         if isinstance(ids, PromptText) and ids.clip:
             keys += " clip=1"
-        # Phase 5 single-active-generation batch LoRA: " lora=<gen>" on the text heads (engine_key re-checks
-        # the pin and the engine generation on every pass).  Image heads carry no key: _generate_once refuses
-        # a binding together with embeddings before this runs ("LoRA requests support text only").
+        # " lora=<gen>" on every head, text and image alike (engine_key re-checks the pin and the engine
+        # generation on every pass); the engine publishes that generation's table for the image rows too.
         adapter = lora_key(self, sampling)
         out: list[int] = []
         pending: list[int] = []
@@ -159,10 +158,10 @@ class EngineBatch:
                             reserved, reserved_gen = solo_slot, self.gen
                 if alone and left > 1:
                     if solo_slot is not None:
-                        head = f"SGENI {solo_slot} {left}{gen_keys()} {embeddings}" if embeddings else \
+                        head = f"SGENI {solo_slot} {left}{gen_keys()}{adapter} {embeddings}" if embeddings else \
                             f"SGEN {solo_slot} {left}{gen_keys()}{adapter}"
                     else:
-                        head = f"GENI {left}{gen_keys()} {embeddings}" if embeddings else f"GEN {left}{gen_keys()}{adapter}"
+                        head = f"GENI {left}{gen_keys()}{adapter} {embeddings}" if embeddings else f"GEN {left}{gen_keys()}{adapter}"
                     self._start_read()
                     resume_synced = False
                     self._send(f"{head} {ref()}")
@@ -330,7 +329,7 @@ class EngineBatch:
                             incoming = (not out and self.info.get("continuous") and self.batch > 1
                                         and self.prompt_lock.locked() and sum(self.slot_busy) == 1)
                             more = " more=1" if self.waiting or incoming else ""
-                        head = (f"BGENI {slot} {left}{gen_keys()}{more} {embeddings}" if embeddings
+                        head = (f"BGENI {slot} {left}{gen_keys()}{adapter}{more} {embeddings}" if embeddings
                                 else f"BGEN {slot} {left}{gen_keys()}{adapter}{more}")
                         self._start_read()
                         resume_synced = False

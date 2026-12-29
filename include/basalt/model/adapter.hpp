@@ -626,10 +626,11 @@ public:
     /// A request's pictures are encoded: the encoder gives its memory back.
     virtual void images_done() {}
     /// Feeds `n_rows` embedding rows (from encode_image) at positions pos.. instead of token embeddings; `grid` as
-    /// encode_image gave it.
+    /// encode_image gave it.  `generation` is the adapter generation the rows carry (0 = base): a model with runtime
+    /// LoRA publishes that generation's table before the rows' kernels, as prefill_chunk does.
     virtual Result prefill_embeddings(const float* rows, int n_rows, int64_t pos, ImageGrid grid,
-                                      const PrefillCallbacks& = {}) {
-        (void) rows; (void) n_rows; (void) pos; (void) grid;
+                                      const PrefillCallbacks& = {}, std::uint64_t generation = 0) {
+        (void) rows; (void) n_rows; (void) pos; (void) grid; (void) generation;
         return {Status::NotImplemented, "this model takes no images"};
     }
 };

@@ -381,7 +381,8 @@ Flow SessionRequest::read_to(int64_t to) {
         } else if (image) {
             const Block& b = blocks_[next_block_++];
             mark_first_phase(FirstTokenTiming::Other);
-            r = rt_.session().prefill_embeddings(b.rows->data(), b.n_rows, at, b.grid, pr);
+            pr.generation = lora_gen;   // the read publishes this request's generation
+            r = rt_.session().prefill_embeddings(b.rows->data(), b.n_rows, at, b.grid, pr, lora_gen);
             mark_first_phase(FirstTokenTiming::Read);
             at += b.n_rows;
         } else {

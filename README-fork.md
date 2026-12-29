@@ -20,7 +20,7 @@ Basalt applies low-rank deltas in memory across all four module families of `Qwe
 **Requirements and limits:**
 - Target model: `Qwen4-35B-A3B`, single GPU, expert pool enabled (do not pass `--no-pool`), uniform native `NVFP4` or `MXFP8` experts on every routed target layer.
 - Standard PEFT LoRA only (no DoRA, rsLoRA, adapter bias, vision targets, or `lm_head`).
-- Batch serving: `--max-running N` (N > 1) runs N requests concurrently, each keyed to its adapter; `--max-running 1` keeps the classic single-request path. While any adapter generation is active, a text request without a `"lora"` key is refused (send the key, or unload the adapter); image requests run as base.
+- Batch serving: `--max-running N` (N > 1) runs N requests concurrently, each keyed to its adapter; `--max-running 1` keeps the classic single-request path. While any adapter generation is active, a text request without a `"lora"` key is refused (send the key, or unload the adapter). Image requests carry the `"lora"` key like text: the read publishes that generation's table before the picture rows; a keyless image runs as the base model.
 - Memory bounds: configurable `1-105 MiB` VRAM for ordinary factors per generation (`--lora-vram-mib`, default `105`; use `--lora-vram-mib 4` for `OpenUncensored`/`nchapman` to free ~100 MiB VRAM / ~197 expert slots on 8 GB GPUs), up to `8` loaded generations and `512 MiB` combined host FP32 factors, and one shared `160 MiB` mapped host window (`cudaHostAllocMapped`) for the active routed adapter.
 
 ### Concurrent multi-adapter serving

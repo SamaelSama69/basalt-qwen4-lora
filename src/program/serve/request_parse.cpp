@@ -312,8 +312,8 @@ Flow Request::parse() {
 
     // Bind before the first prompt operation. Every run, including a stock run after a failed bind,
     // explicitly selects its generation. Never ignore an adapter key on an unsupported engine.
-    if (bad_lora || (req_lora && (geni || runtime_.o.lora_root.empty()))) {
-        std::printf("ERR lora: expected a loaded generation on a text request with --lora-root\n");
+    if (bad_lora || (req_lora && runtime_.o.lora_root.empty())) {
+        std::printf("ERR lora: expected a loaded generation on a request with --lora-root\n");
         return Flow::next;
     }
     if (!runtime_.o.lora_root.empty()) {
@@ -326,10 +326,10 @@ Flow Request::parse() {
         // is owed: the publish is per window, and the request's generation stamp drives it.  The
         // selection is never set in this mode, so the keyless TEXT refusal gates on the ACTIVE set
         // (loud beats silent: a keyless text request would serve the base model while an adapter
-        // generation is live); before the first keyed request, keyless runs the base.  Image
-        // requests cannot carry a key and run as the base group (generation 0).  A keyed request
-        // for an UNLOADED generation would rewrite the shared arena on bind: refused while slots
-        // decode, allowed once drained (as before).
+        // generation is live); before the first keyed request, keyless runs the base.  Image requests
+        // carry a key like text requests (the read publishes their generation); a keyless image runs
+        // as the base group (generation 0).  A keyed request for an UNLOADED generation would rewrite
+        // the shared arena on bind: refused while slots decode, allowed once drained (as before).
         const uint64_t selected = runtime_.slot_session(0).lora_generation();
         const bool multi = req_lora != 0 && req_lora != selected && runtime_.slot_session(0).lora_loaded(req_lora);
         if (runtime_.o.batch > 1 && !multi) {

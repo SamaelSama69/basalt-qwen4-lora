@@ -1,6 +1,7 @@
 // Host-only tests for the solo command grammar, path boundary and generation lifetime.
 #include "lora.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -13,9 +14,16 @@ namespace {
 struct Session {
     bool enabled = true, refuse = false;
     uint64_t loaded = 0, selected = 0;
+    std::vector<uint64_t> active;
     std::string loaded_path;
 
     bool supports_lora() const { return enabled; }
+    bool lora_is_active(uint64_t id) const { return std::find(active.begin(), active.end(), id) != active.end(); }
+    bool deactivate_lora(uint64_t id, std::string& err) {
+        if (refuse) { err = "deactivate refused"; return false; }
+        active.erase(std::remove(active.begin(), active.end(), id), active.end());
+        return true;
+    }
     bool load_lora(uint64_t id, const std::string& path, std::string& err) {
         if (refuse) { err = "bad\nconfig\r"; return false; }
         loaded_path = path;
@@ -109,13 +117,15 @@ int main() {
     CHECK(cache.requests.empty() && cache.retired.empty());
     CHECK(bind_request(0) && bind_request(1) && bind_request(1));
     CHECK(!bind_request(2) && session.selected == 1);   // failed selection leaves the old prefix alone
+    session.active.push_back(1);   // coexists with the selection: deactivated before release
     session.refuse = true;
-    CHECK(cmd("LORA UNLOAD 1").starts_with("LORA ERR "));   // failed detach
+    CHECK(cmd("LORA UNLOAD 1").starts_with("LORA ERR "));   // failed deactivate
+    CHECK(session.lora_is_active(1));
     session.refuse = false;
     CHECK(cmd("LORA UNLOAD 2").starts_with("LORA ERR "));   // failed retirement after detach
     CHECK(cache.retired.empty() && (cache.requests == std::vector<uint64_t>{0, 1, 1}));
     CHECK(cmd("LORA UNLOAD 1") == "LORA OK 1");
-    CHECK(!session.loaded && !session.selected);
+    CHECK(!session.loaded && !session.selected && !session.lora_is_active(1));
     CHECK(cache.retired == std::vector<uint64_t>{1});
     CHECK(cmd("LORA LOAD 1 task.v1").starts_with("LORA ERR "));
     CHECK(cmd("LORA LOAD 2 task.v1") == "LORA OK 2");

@@ -135,7 +135,7 @@ public:
     model::Result encode_image(const uint8_t* data, size_t bytes, std::vector<float>& rows, int& n_rows, model::ImageGrid& grid) override;
     void images_done() override { m_.encoder().release(); }
     model::Result prefill_embeddings(const float* rows, int n_rows, int64_t pos, model::ImageGrid,
-                                     const model::PrefillCallbacks&) override;
+                                     const model::PrefillCallbacks&, std::uint64_t) override;
     // session_decode.cpp
     model::Result set_logit_bias(const float* bias) override;
     bool slot_logit_bias() const override { return true; }

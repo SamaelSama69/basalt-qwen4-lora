@@ -218,7 +218,7 @@ void Session::images_done() {
 }
 
 model::Result Session::prefill_embeddings(const float* rows, int n_rows, int64_t pos, model::ImageGrid,
-                                          const model::PrefillCallbacks& callbacks) {
+                                          const model::PrefillCallbacks& callbacks, std::uint64_t) {
     if (!prefillp::may_resume(pos, (int64_t) hist_.size(), whole_from_)) return {model::Status::Error, kSkippedRows};
     sync_rewind(pos);
     settle_tier();

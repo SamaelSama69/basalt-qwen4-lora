@@ -58,6 +58,11 @@ while line := pipe.readline():
             assert words[1] == "UNLOAD" and len(words) == 3
             del entries[gen]
         print("LORA OK", gen, flush=True)
+    if words[0] == "GENI":
+        keys = [int(s[5:]) for s in words if s.startswith("lora=")]
+        assert len(keys) <= 1
+        print("T", ord(entries[keys[0] if keys else 0]), flush=True)
+        print("DONE 1 4 0.1 0.2 length 0 0 0", flush=True)
     if words[0] in ("GENT", "GEN"):
         size = next(s for s in words[2:] if "=" not in s)
         if words[0] == "GENT":
@@ -143,13 +148,26 @@ class LoRA(unittest.TestCase):
         self.call(LOAD, {"lora_name": "A"})
         for path in ("/v1/responses", "/v1/messages", "/api/v1/generate"):
             self.call(path, {"lora": "A", "prompt": "hi"}, 400)
-        media = [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]
-        err = self.call(CHAT, {"lora": "A", "messages": [{"role": "user", "content": media}]}, 400)
-        self.assertIn("text only", err["error"]["message"])
         self.assertEqual(self.svc.lora.users, {})
         del self.engine.info["lora"]
         self.call(RAW, {"prompt": "hi", "lora": "A"}, 400)
         self.call(LOAD, {"lora_name": "B"}, 400)
+
+    def test_keyed_image_chat_carries_the_adapter(self):
+        a = self.call(LOAD, {"lora_name": "A"})["generation"]
+        media = [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]
+        rows = Path(self.root.parent) / "rows.emb"
+        rows.write_bytes(b"")
+
+        def prepare(messages, tools, kwargs, max_new=None, force=None, image_access=None):
+            self.svc.embeddings.path = rows
+            return [1, 1, 2], False, max_new
+
+        body = {"lora": "A", "enable_thinking": False, "max_tokens": 1,
+                "messages": [{"role": "user", "content": media}]}
+        with mock.patch.object(self.svc, "prepare", side_effect=prepare):
+            out = self.call(CHAT, body, generation=a)
+        self.assertEqual(out["choices"][0]["message"]["content"], "A")
 
     def test_reload_uses_a_new_generation_on_both_prompt_paths(self):
         # A name may be reused. Only the pinned generation, never that name or the last

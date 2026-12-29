@@ -149,7 +149,7 @@ model::Result Session::encode_video(const std::string& path, double fps, int max
 void Session::images_done() { m_.encoder().release(); }
 
 model::Result Session::prefill_embeddings(const float* rows, int n_rows, int64_t pos, model::ImageGrid,
-                                          const model::PrefillCallbacks&) {
+                                          const model::PrefillCallbacks&, std::uint64_t) {
     if (stale_ && pos > 0) return stale();
     if (n_rows < 1) return {model::Status::Error, "museglimmer: a picture of no rows"};
     if (pos + n_rows > m_.context()) return {model::Status::Refused, "museglimmer: the prompt runs past the context"};

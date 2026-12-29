@@ -290,7 +290,7 @@ model::Result Session::encode_image(const uint8_t* data, size_t bytes, std::vect
 
 // The picture's rows read as a prompt's tokens are: chunks, a short block in windows.
 model::Result Session::prefill_embeddings(const float* rows, int n_rows, int64_t pos, model::ImageGrid,
-                                          const model::PrefillCallbacks& callbacks) {
+                                          const model::PrefillCallbacks& callbacks, std::uint64_t) {
     if (m_.tp2()) return {model::Status::NotImplemented, "mistral5: --gpu-mode tensor reads no picture rows"};
     if (stale_ && pos > 0) return stale();
     if (n_rows < 1) return {model::Status::Error, "mistral5: a picture of no rows"};

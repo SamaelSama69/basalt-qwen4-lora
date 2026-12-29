@@ -242,6 +242,7 @@ bool Engine::read_windows(Session& self, const int64_t* ids, int64_t a, int64_t 
         d.tokens = win.data();
         d.n_tokens = T;
         d.pos = q;
+        d.generation = r.generation;   // the window publishes this read's generation
         d.next_token = &pick;
         int keep = T;
         drive.d.prompt = true;   // the pool's tuning counts decode windows only

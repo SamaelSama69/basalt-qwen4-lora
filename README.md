@@ -119,7 +119,7 @@ Every number is traceable to a real gate or a live measurement — no marketing 
 | Concurrent keyed-LoRA requests | **64 slots** | prod `:8990` config (`batch_slots 64`) |
 | Batch correctness | **token-exact** | `batch_main` + `greedy_identity` gates (base ≡ adapter) |
 | Live concurrent burst | **8/8 HTTP 200 in 7.15 s** | prod `:8990`, parallel (serial ≈ 53 s) |
-| Decode throughput | **same as v0.10.0 basalt ** | item-2 real-engine gate |
+| Decode throughput | **same as v0.10.0 basalt** | item-2 real-engine gate |
 | Unit / integration tests | **200 pytest · 26/26 ctest** | gated |
 | Generation switching | **crash-free** | `switch_probe` gen1→gen4, no IMA |
 | Context | **256K prod · 1M native** | prod config + NVFP4 pack |

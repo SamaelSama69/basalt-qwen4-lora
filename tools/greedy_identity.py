@@ -17,8 +17,8 @@ that take it) and the solo request reads it that way too (a short read through t
 docs/precision/qwen38-flash-next.md#prefill).
 
 --lora-root DIR --lora NAME (with --slots): the adapter pass. The engine starts with the adapter bank, generation 1 loads
-NAME, and every solo GEN and batch BGEN carries the `lora=1` key: in batch mode a keyless text request is refused while a
-generation is selected. Run the tool twice, base then adapter; both passes must print GREEDY IDENTICAL.
+NAME, and every solo GEN and batch BGEN carries the `lora=1` key (a keyless request would run the
+base generation instead). Run the tool twice, base then adapter; both passes must print GREEDY IDENTICAL.
 
 Prints "GREEDY IDENTICAL" (exit 0) or "GREEDY DIFFERS" with the first difference (exit 1); exit 2 when an engine fails.
 """

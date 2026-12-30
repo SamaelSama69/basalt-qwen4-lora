@@ -59,7 +59,7 @@ struct TestSession final : ModelSession {
     }
     bool supports_lora() const override { return true; }
     uint64_t lora_generation() const override { return bound; }
-    // The stand-in's live generation is the bound one: keyless text is refused while it holds.
+    // The stand-in's live generation is the bound one; lora_any_active mirrors bound != 0.
     bool lora_any_active() const override { return bound != 0; }
     bool unload_lora(uint64_t generation, std::string&) override { return registered.erase(generation) != 0; }
     bool set_lora(uint64_t generation, std::string&) override {
@@ -255,13 +255,10 @@ void run_batch(bool lora, int cache) {
     // (If the gate failed, the gen-1 conversation would answer as a full hit and the read would not start
     // at 0 - the positions distinguish the two.)
     bgen(1, 2, 8, 0);
-    // 3. A keyless text request while generation 2 is selected: refused, the slot's state untouched.
-    {
-        TestSession& s0 = *slots[0];
-        s0.first = -1;
-        command("BGEN 0 1 " + prompt(4));
-        require(s0.first == -1, "keyless request must be refused while a generation is selected");
-    }
+    // 3. A keyless text request while generation 2 is bound: served as the base group (generation 0) -
+    // admitted and read cold from 0, and the bound generation untouched (cache-select only, no bind).
+    bgen(0, 0, 4, 0);
+    require(slots[0]->bound == 2, "a keyless base-group request must not rebind the selection");
     // 4. UNLOAD 2: detach, retire, and flush the retired generation's slot conversations.
     command("LORA UNLOAD 2");
     require(!slots[1]->registered.count(2), "generation 2 must be retired");

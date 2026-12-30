@@ -324,27 +324,24 @@ Flow Request::parse() {
         // engine-wide selection - activate it (its factors are resident; every window publishes
         // its generation's table, stream-ordered) instead of switching engine-wide.  No drain gate
         // is owed: the publish is per window, and the request's generation stamp drives it.  The
-        // selection is never set in this mode, so the keyless TEXT refusal gates on the ACTIVE set
-        // (loud beats silent: a keyless text request would serve the base model while an adapter
-        // generation is live); before the first keyed request, keyless runs the base.  Image requests
-        // carry a key like text requests (the read publishes their generation); a keyless image runs
-        // as the base group (generation 0).  A keyed request for an UNLOADED generation would rewrite
-        // the shared arena on bind: refused while slots decode, allowed once drained (as before).
+        // selection is never set in this mode.  A KEYLESS request (text or image) runs the base
+        // group (generation 0) alongside any active adapters - per-window publish(0) selects the
+        // base table, exactly as a keyless image always has; keyed images carry their generation
+        // the same way.  (The two-port gate's base port is keyless by design; intent is by port.)
+        // While an adapter is active the base group takes cache-select only: the legacy bind
+        // would device-sync and rewrite the shared table under concurrent keyed windows.  With
+        // no adapter active, keyless takes the legacy bind as before.  A keyed request for an
+        // UNLOADED generation would rewrite the shared arena on bind: refused while slots decode,
+        // allowed once drained (as before).
         const uint64_t selected = runtime_.slot_session(0).lora_generation();
         const bool multi = req_lora != 0 && req_lora != selected && runtime_.slot_session(0).lora_loaded(req_lora);
-        if (runtime_.o.batch > 1 && !multi) {
-            if (req_lora == 0 && !geni && runtime_.slot_session(0).lora_any_active()) {
-                std::printf("ERR lora: batch mode runs one adapter generation at a time and a LoRA "
-                            "generation is active - a text request without a lora key would run the "
-                            "base model - send the key, or unload the adapter\n");
-                return Flow::next;
-            }
-            if (req_lora != 0 && !runtime_.slot_session(0).lora_loaded(req_lora) && runtime_.batch_on()) {
-                std::printf("ERR lora: generation %llu is not loaded and the engine is decoding - "
-                            "retry when the slots drain, or load the adapter first\n",
-                            (unsigned long long) req_lora);
-                return Flow::next;
-            }
+        const bool base_group = req_lora == 0 && runtime_.o.batch > 1 && runtime_.slot_session(0).lora_any_active();
+        if (runtime_.o.batch > 1 && !multi && req_lora != 0 &&
+            !runtime_.slot_session(0).lora_loaded(req_lora) && runtime_.batch_on()) {
+            std::printf("ERR lora: generation %llu is not loaded and the engine is decoding - "
+                        "retry when the slots drain, or load the adapter first\n",
+                        (unsigned long long) req_lora);
+            return Flow::next;
         }
         std::string error;
         if (multi) {
@@ -353,6 +350,8 @@ Flow Request::parse() {
                 return Flow::next;
             }
             runtime_.select_cache_generation(req_lora);   // pins the request's generation (stamps + cache tier)
+        } else if (base_group) {
+            runtime_.select_cache_generation(0);   // the base group: cache-keyed to generation 0, no bind/switch
         } else if (!runtime_lora::bind_request(runtime_.slot_session(0), runtime_, req_lora, error)) {
             std::printf("ERR lora: %s\n", runtime_lora::reason(error).c_str());
             return Flow::next;

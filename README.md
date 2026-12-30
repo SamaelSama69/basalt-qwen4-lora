@@ -66,9 +66,9 @@ Real output from the test suite and the running engine — styled for legibility
 ## Highlights
 
 - **Runtime LoRA on Blackwell** — hot-swappable PEFT adapters for Qwen4-35B-A3B on the Basalt
-  engine, selected **per request** via a `lora` body key. Keyless text requests are refused while
-  an adapter generation is active (send the key, or unload the adapter); image requests carry the
-  key too - the read publishes that generation's table for the picture rows; a keyless image runs as base.
+  engine, selected **per request** via a `lora` body key. A request without the key - text or image - runs the base model (generation 0), even while adapters
+  are loaded; keyed images carry their generation for the picture rows the same way. (On the two-port
+  gate, intent is by port: the LoRA port always keys its traffic, the base port never does.)
 - **64-way concurrency *with* the adapter** — the fork's design limit was `--max-running 1`; this
   merge delivers a 64-slot batch that stays **token-exact** (`greedy_identity` proves base ≡ adapter).
 - **Concurrent multi-adapter serving** — several adapters stay loaded and co-resident; requests

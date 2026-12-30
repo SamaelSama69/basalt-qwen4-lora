@@ -31,7 +31,7 @@ Stdlib-only real-engine batch-LoRA gate (no pytest/requests). Modes:
 | mode | what it checks |
 |---|---|
 | `solo_ref OUT.json` | adapter pre-loaded; sequential keyed refs + keyless base -> a reference JSON |
-| `batch_main [REF.json]` | in-batch sequential refs, then concurrent keyed requests; compares (token-exact), `X-LoRA-Generation` per reply, keyless-while-selected refused |
+| `batch_main [REF.json]` | in-batch sequential refs, then concurrent keyed requests; compares (token-exact), `X-LoRA-Generation` per reply, keyless-while-selected serves base |
 | `busy_probe` | long gens in background; mid-batch load/unload must refuse busy; then drain |
 | `switch_probe` | gen-1 two-turn conversation (warm), unload, keyless base, load gen-2, keyed gen-2 cold, stale key refused |
 | `probe` | `GET /lora_adapters` + `/metrics` slot lines |

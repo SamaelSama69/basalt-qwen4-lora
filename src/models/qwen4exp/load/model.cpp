@@ -57,8 +57,8 @@ int model(Context& context) {
             o.gpus.mode != basalt::program::GpuMode::One) {
             return fatal_start_error("runtime LoRA requires Qwen4-35B-A3B on one GPU");
         }
-        // Single-active-generation batch mode (Phase 5): every slot shares the one selected adapter generation;
-        // mixed or keyless windows are refused at bind/admission.  Speculative decoding stays OFF in LoRA batch mode
+        // Batch LoRA: every window publishes its own generation's table (keyless windows publish the
+        // base table); undrained arena switches are refused at bind/admission.  Speculative decoding stays OFF in LoRA batch mode
         // for MTP/lookup configurations (policy 2; item 4 narrowed it: a DFlash2-driven spec survives - the guard in
         // cli::normalize_speculation_options (options.cpp), BEFORE no_spec is derived, so the validated start state
         // is the normalized one).

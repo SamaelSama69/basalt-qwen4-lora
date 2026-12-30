@@ -213,8 +213,8 @@ public:
     virtual bool deactivate_lora(uint64_t, std::string&) { return false; }
     virtual bool lora_loaded(uint64_t) const { return false; }
     virtual bool lora_is_active(uint64_t) const { return false; }
-    /// Any generation active (admitted by a keyed request): the loud-beats-silent keyless policy
-    /// refuses keyless text while this holds.
+    /// Any generation active (admitted by a keyed request): while this holds, keyless requests take
+    /// the cache-only base-group admission (no engine-wide bind or switch).
     virtual bool lora_any_active() const { return false; }
     /// More than one generation bound (co-resident arenas): the single published table cannot
     /// serve two adapters across concurrent streams, so reads serialize with the rounds.

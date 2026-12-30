@@ -20,7 +20,7 @@ Basalt applies low-rank deltas in memory across all four module families of `Qwe
 **Requirements and limits:**
 - Target model: `Qwen4-35B-A3B`, single GPU, expert pool enabled (do not pass `--no-pool`), uniform native `NVFP4` or `MXFP8` experts on every routed target layer.
 - Standard PEFT LoRA only (no DoRA, rsLoRA, adapter bias, vision targets, or `lm_head`).
-- Batch serving: `--max-running N` (N > 1) runs N requests concurrently, each keyed to its adapter; `--max-running 1` keeps the classic single-request path. While any adapter generation is active, a text request without a `"lora"` key is refused (send the key, or unload the adapter). Image requests carry the `"lora"` key like text: the read publishes that generation's table before the picture rows; a keyless image runs as the base model.
+- Batch serving: `--max-running N` (N > 1) runs N requests concurrently, each keyed to its adapter; `--max-running 1` keeps the classic single-request path. A request without a `"lora"` key runs the base model (generation 0), text or image, even while adapters are loaded. A keyed image carries its generation like keyed text: the read publishes that generation's table before the picture rows.
 - Memory bounds: configurable `1-105 MiB` VRAM for ordinary factors per generation (`--lora-vram-mib`, default `105`; use `--lora-vram-mib 4` for `OpenUncensored`/`nchapman` to free ~100 MiB VRAM / ~197 expert slots on 8 GB GPUs), up to `8` loaded generations and `512 MiB` combined host FP32 factors, and one shared `160 MiB` mapped host window (`cudaHostAllocMapped`) for the active routed adapter.
 
 ### Concurrent multi-adapter serving
@@ -29,7 +29,7 @@ Basalt applies low-rank deltas in memory across all four module families of `Qwe
 - Each co-resident generation owns its factor arena slice and descriptor table; ordinary-factor adapters (attention, GDN, shared expert) upload once at load and co-reside freely.
 - Routed MoE expert adapters keep their single mapped host window: a routed generation co-selects only when alone (otherwise it is refused with a named error; QSA activations are refused while a routed generation is active).
 - The per-request key is honoured end to end: the window that serves a request publishes its generation's table, and conversation/prefix caches stay generation-keyed across the concurrency.
-- Gate-proven: concurrent keyed traffic to two distinct adapters is per-adapter token-identical to each adapter's alone run (identity gate, greedy, repeat-stable baseline), and keyless text is refused while any generation is active.
+- Gate-proven: concurrent keyed traffic to two distinct adapters is per-adapter token-identical to each adapter's alone run (identity gate, greedy, repeat-stable baseline), and keyless requests serve generation 0 (base) alongside active generations.
 
 ### Prefix caching with runtime LoRA
 
@@ -93,7 +93,7 @@ curl -fsS http://127.0.0.1:8080/v1/load_lora_adapter \
   -d '{"lora_name":"OpenUncensored"}'
 ```
 
-Select it per request by adding `"lora": "OpenUncensored"` to `POST /v1/chat/completions` (keyless text requests are refused while an adapter generation is active - send the key, or unload the adapter; verify `X-LoRA-Generation` in the response headers). Load more than one adapter to serve different keys concurrently. Unload via `POST /v1/unload_lora_adapter` with the same JSON body.
+Select it per request by adding `"lora": "OpenUncensored"` to `POST /v1/chat/completions` (a request without the key runs the base model; verify `X-LoRA-Generation` in the response headers - absent means generation 0). Load more than one adapter to serve different keys concurrently. Unload via `POST /v1/unload_lora_adapter` with the same JSON body.
 
 ## Tested adapters
 

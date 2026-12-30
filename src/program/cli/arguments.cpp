@@ -373,7 +373,7 @@ std::optional<int> parse_options(int argc, char** argv, CommonOptions& o, const 
     }
     if (!o.lora_root.empty()) {
         // Single-active-generation batch mode (Phase 5): --max-running > 1 is allowed - every slot shares the
-        // one selected generation (keyless text refused while selected; switches only when drained). The
+        // one generation per window (keyless requests run the base generation; switches only when drained). The
         // previous max_running/batch <= 1 refusal was the solo-only era's startup gate.
         if ((!o.serve && !o.gpu_plan) ||
             !basalt::program::serve::runtime_lora::canonical_root(o.lora_root)) {

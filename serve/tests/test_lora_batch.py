@@ -4,9 +4,9 @@ plus lora=1, LORA LOAD/UNLOAD, and the lora=<generation> request key on GEN/SGEN
 The fake is a copy of test_parallel.py's FAKE_BATCH with LoRA hooks marked "Phase 5":
   * --lora: INFO advertises lora=1 ALONGSIDE batch_slots=N (the engine's co-advertisement).
   * --lora-root DIR: the adapter root (hold/release file lives there) + the generation registry.
-  * GEN/SGEN/BGEN heads: lora=<gen> parsed; policy simulated - a keyless TEXT request while a
-    generation is selected is refused ("ERR lora: ...", a request fault -> 400), a keyed request
-    selects its generation, UNLOAD detaches (selected=0) and drops the entry.
+  * GEN/SGEN/BGEN heads: lora=<gen> parsed; policy simulated - a keyless request runs the base
+    group (generation 0) even while a generation is selected (no bind; the selection stands), a
+    keyed request selects its generation, UNLOAD detaches (selected=0) and drops the entry.
   * The reply reflects the generation: a keyed request answers one token of the adapter's first
     name character then stop; a keyless request keeps the base reply ("ok, done.").
   * --holdme: a prompt containing HOLDME parks until <root>/release exists (the 409-on-held-unload test).
@@ -257,11 +257,7 @@ while True:
         gk = next((int(x[5:]) for x in f if x.startswith("lora=")), None)   # Phase 5: the request's key
         if lora_mode:
             if gk is None:
-                if selected:
-                    print(f"ERR lora: batch mode runs one adapter generation (generation {selected} is "
-                          f"selected); a text request without a lora key would run the base model - send the "
-                          f"key, or unload the adapter", flush=True)
-                    continue
+                pass   # keyless: the base group (generation 0) - served base, selection unchanged
             elif gk not in entries:
                 print("ERR lora: LoRA generation is not loaded", flush=True)
                 continue
@@ -486,14 +482,12 @@ class BatchLoRA(unittest.TestCase):
         status, out = self.call(UNLOAD, {"lora_name": "A"})
         self.assertEqual((status, out), (200, {"lora_name": "A", "generation": 1}))
 
-    def test_keyless_text_is_refused_while_a_generation_is_selected(self):
+    def test_keyless_text_runs_base_while_a_generation_is_selected(self):
         self.start()
         self.call(LOAD, {"lora_name": "A"})
         self.assertEqual(self.chat(lora="A")["choices"][0]["message"]["content"], "A")   # selects gen 1
-        status, out = self.call(CHAT, {"model": "basalt", "max_tokens": 16,
-                                       "messages": [{"role": "user", "content": "hello"}]}, expect=400)
-        self.assertEqual(status, 400)                              # a request fault (REQUEST_ERRS "lora: ")
-        self.assertIn("batch mode runs one adapter generation", json.dumps(out))
+        self.assertEqual(self.chat()["choices"][0]["message"]["content"], "ok, done.")   # keyless: the base group
+        self.assertEqual(self.chat(lora="A")["choices"][0]["message"]["content"], "A")   # adapter still serves after
 
     def test_keyless_works_after_the_adapter_is_unloaded(self):
         self.start()

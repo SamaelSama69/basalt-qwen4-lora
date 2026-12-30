@@ -133,11 +133,11 @@ def cmd_batch_main(ref_path=None):
             same_ref = conc[k]["content"] == ref[k]["content"]
             print(f"COMPARE-VS-SOLO {k}: conc==solo_ref {same_ref}", flush=True)
             if not same_ref: fails.append(k + ":solo")
-    # keyless while generation selected (full batch mode): must refuse cleanly
+    # keyless while generation selected (full batch mode): served as the base group (generation 0)
     st, hd, resp = chat(PROMPTS["short"], lora=None)
     s = summ(st, hd, resp)
     print(f"KEYLESS-WHILE-SELECTED: status={st} body={str(resp)[:300]}", flush=True)
-    verdict = "BATCH_MAIN PASS" if (not fails and dup_ok and st >= 400) else "BATCH_MAIN FAIL"
+    verdict = "BATCH_MAIN PASS" if (not fails and dup_ok and st == 200) else "BATCH_MAIN FAIL"
     print(verdict, "fails=", fails, "dup_ok=", dup_ok, "keyless_status=", st, flush=True)
     with open("/tmp/phase5-gate/results/batch_main.json", "w") as f:
         json.dump({"seq": seq, "conc": conc, "keyless": s, "gen": gen, "fails": fails}, f, indent=1, default=str)

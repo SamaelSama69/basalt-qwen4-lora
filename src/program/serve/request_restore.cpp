@@ -128,8 +128,8 @@ Flow Request::restore() {
     slot_b = runtime_.solo_slot >= 0 ? runtime_.solo_slot : runtime_.admit_slot;
     const bool scoped = !runtime_.o.lora_root.empty();
     // Single-active-generation batch LoRA (Phase 5): a slot-bound request may carry the engine's selected
-    // generation - the bind validation at parse time (request_parse.cpp) refuses keyless text and undrained
-    // switches, and a same-generation bind is a no-op.  The cross-slot checkpoint sharing below is enabled
+    // generation - admission at parse time (request_parse.cpp) keeps a keyless request on the base
+    // group and refuses undrained switches, and a same-generation bind is a no-op.  The cross-slot checkpoint sharing below is enabled
     // under LoRA as of item 3, generation-gated: the `eligible` filter admits only batch slots (b != 0)
     // tagged with this request's generation (bs[slot].generation), so a cross-slot resume never continues
     // another adapter's conversation; slot 0 and the solo chain stay excluded in v1.  The disk tier is not

@@ -143,7 +143,9 @@ register_lora() {
 stop_engine() {
   local epid cpid
   epid="$(port_pid "$ENGINE_PORT" || true)"
-  cpid="$(pgrep -f "bin/basalt --serv[e]" | head -n1 || true)"
+  # model-specific: with the ThinkingCap engine (qwen4_thinkingcap_8998.sh)
+  # running, a bare "bin/basalt --serve" pgrep could match the wrong child.
+  cpid="$(pgrep -f "bin/basalt --serv[e].*models/Qwen4-35B-A3B-NVFP4" | head -n1 || true)"
   [ -n "$epid" ] && kill "$epid" 2>/dev/null || true
   [ -n "$cpid" ] && kill "$cpid" 2>/dev/null || true
   for _ in $(seq 1 15); do

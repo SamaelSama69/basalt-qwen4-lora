@@ -5,14 +5,14 @@
     "provider": "openai",
     "apiBase": "http://192.168.10.3:8988/v1",
     "apiKey": "basalt-local",
-    "title": "Mistral-5-Nano (MTP, spec4)",
-    "maxContext": 65536,
-    "reasoning": true
+    "title": "Mistral5-TP-MTP",
+    "contextLength": 65536
   },
   "modes": {
+    "default": "Mistral5",
     "Mistral5": {
       "model": "Mistral-5-Nano-Preview-MXFP4",
-      "description": "Mistral 5 Nano Preview with optimal MTP (spec4, max-running 1, int8 KV)",
+      "description": "Mistral 5 Nano Preview - optimal MTP config",
       "apiKey": "basalt-local",
       "apiBase": "http://192.168.10.3:8988/v1"
     }

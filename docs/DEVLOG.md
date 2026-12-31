@@ -276,6 +276,12 @@ Launch A = `start-8990-batch.sh spec0 4 int8 0` with `BASALT_PORT=8991` (default
 - **Alternatives considered and rejected** (user asked, chose conversation disk): `--ple-io direct` (n-gram table read from SSD per row - frees 10.7 GiB RAM but puts SSD latency on the decode path; unmeasured here, prefetch/inflight-256 should hide most of it under batch, but no RAM pressure justifies it) and `--kv-disk` (disk-backed KV streaming requires a single active conversation - incompatible with the 64-slot configuration).
 - **Verified after launcher restart**: front config line shows `disk-cache=32768MiB`; engine log: `conversation cache on disk: /home/server/Documents/Sham/basalt-conversation-cache, 0 conversations of this model (0.00 GiB), budget 32768 MiB`; directory created; `/v1/models` + chat probe OK on the new child. Tier population is lazy (fills when conversations park under RAM pressure / idle expiry), so first park/restore cycle is yet to be exercised live.
 
+### 2026-12-31 - PLE I/O A/B on :8998: `ram` vs `direct` is a tie; `ram` kept
+
+- **Method**: same greedy (temperature 0, seed 42) 2048-token generations on a 5683-token prompt (warmup discarded, then 3 measured runs; prompt cache warm so decode dominates), launcher flipped `--ple-io ram` -> `direct` between runs, then restored.
+- **Result**: `ram` median 1318.6 tok/s (1499.3 / 1318.6 / 1318.3); `direct` median 1312.9 tok/s (1495.4 / 1255.9 / 1312.9) - delta -0.4%, inside run variance. Output hashes bit-identical across configs (`47b7d21d42a9` all measured runs). `direct` freed ~10 GiB RAM (available 41 -> 51 GiB) as expected (the 10.7 GiB table leaves RAM). Caveat: the bench text is repetitive with high draft acceptance (~1300 tok/s regime); a varied real-chat load at ~500 tok/s might resolve a small delta this cannot.
+- **Decision**: stay on `--ple-io ram` (no measurable cost to it, and the RAM is not pressured with :8990 closed). Switch is one sed + restart if RAM is ever needed back.
+
 ---
 
 ### Pending (to be filled in)

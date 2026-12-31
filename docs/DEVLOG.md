@@ -283,6 +283,13 @@ Launch A = `start-8990-batch.sh spec0 4 int8 0` with `BASALT_PORT=8991` (default
 - **Decision**: stay on `--ple-io ram` (no measurable cost to it, and the RAM is not pressured with :8990 closed). Switch is one sed + restart if RAM is ever needed back.
 - **Update (same day, user-directed "ple io activate")**: switched to `--ple-io direct` on :8998 anyway to free the 10.7 GiB table from RAM, accepting the measured ~0% delta. The A/B entry above stands as the evidence.
 
+### 2026-12-31 - Drafter A/B on :8998: MTP spec 8/16 beats dflash2 ~+47-50% (bench), outputs identical
+
+- **Method**: same bench as the PLE A/B (greedy temperature 0 / seed 42, 5683-token prompt, warmup discarded, 3x2048-token runs; wall tok/s, output SHA-256 + saved-text token similarity vs the restored `dflash2` baseline). Launcher flipped per config on the box (backup `.bak-drafter-ab`), restored to `dflash2 --spec 8` after.
+- **Speed (median tok/s)**: `dflash2 --spec 8` (current) **1317.9** (1501.2/1315.1/1317.9; earlier ple-direct run 1312.9, reproducible) | `mtp --spec 8` **1936.5** (1912.1/1936.9/1936.5, +47%) | `mtp --spec 16` **1981.3** (1955.2/1981.3/1982.2, +50% vs dflash2, +2.3% vs mtp8 - tight runs, marginal) | `mtp --spec 4` **1282.4** (1270.3/1282.4/1282.9, -2.7% vs dflash2) | `dmtp` **cannot run**: `ThinkingCap-Qwen4-35B-A3B-NVFP4.basalt has no dmtp section` (hard start error; the pack ships MTP + DFlash2 blocks only for this finetune).
+- **Output similarity**: every config's output is **bit-identical** to the dflash2 baseline (same SHA-256 `47b7d21d42a9` all runs; saved-text token comparison exact=True, ratio 1.0000, 1454 words each). Expected: verification by the target model preserves greedy argmax regardless of drafter - speed differs, text does not.
+- **Caveat**: the bench continuation is repetitive word-list text with very high draft acceptance (1300-1980 tok/s regime vs ~500-560 tok/s real chat with varied text). Direction (mtp >= dflash2 at spec 8/16; spec 4 too narrow) is credible, magnitude on real traffic is unmeasured and likely smaller. Prod left on `dflash2 --spec 8`; switching to `mtp --spec 8` is one sed + restart with identical-output evidence behind it.
+
 ---
 
 ### Pending (to be filled in)

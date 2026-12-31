@@ -47,7 +47,7 @@ ENGINE_ARGS=(
   --host "$ENGINE_HOST" --port "$ENGINE_PORT"
   --max-running 64 --max-context 1048576 --kv int8
   --spec 8 --drafter dflash2 --prompt-cache 6
-  --ple-io ram --ram-reserve-mib 4096 --checkpoint-pool-mib 8192
+  --ple-io direct --ram-reserve-mib 4096 --checkpoint-pool-mib 8192
   --conversation-cache-mib 12288 --conversation-cache-disk-mib 32768
   --conversation-cache-dir /home/server/Documents/Sham/basalt-conversation-cache
   --vision dynamic --gpu 0

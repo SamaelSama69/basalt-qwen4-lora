@@ -281,6 +281,7 @@ Launch A = `start-8990-batch.sh spec0 4 int8 0` with `BASALT_PORT=8991` (default
 - **Method**: same greedy (temperature 0, seed 42) 2048-token generations on a 5683-token prompt (warmup discarded, then 3 measured runs; prompt cache warm so decode dominates), launcher flipped `--ple-io ram` -> `direct` between runs, then restored.
 - **Result**: `ram` median 1318.6 tok/s (1499.3 / 1318.6 / 1318.3); `direct` median 1312.9 tok/s (1495.4 / 1255.9 / 1312.9) - delta -0.4%, inside run variance. Output hashes bit-identical across configs (`47b7d21d42a9` all measured runs). `direct` freed ~10 GiB RAM (available 41 -> 51 GiB) as expected (the 10.7 GiB table leaves RAM). Caveat: the bench text is repetitive with high draft acceptance (~1300 tok/s regime); a varied real-chat load at ~500 tok/s might resolve a small delta this cannot.
 - **Decision**: stay on `--ple-io ram` (no measurable cost to it, and the RAM is not pressured with :8990 closed). Switch is one sed + restart if RAM is ever needed back.
+- **Update (same day, user-directed "ple io activate")**: switched to `--ple-io direct` on :8998 anyway to free the 10.7 GiB table from RAM, accepting the measured ~0% delta. The A/B entry above stands as the evidence.
 
 ---
 

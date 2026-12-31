@@ -8,6 +8,11 @@ void kv_append_t(const KT* K, const KT* V, int64_t T, int64_t pos0, const int32_
                void* stream, const basalt::kernels::KvHostPools* host, const basalt::kernels::KvHostPools* stage,
                int n_head_kv) {
     if (T <= 0) return;
+    if (pos0 < 0 || page_size <= 0 || n_head_kv <= 0) {
+        basalt::log::error("basalt", "kv_append: pos0=%lld page_size=%lld n_head_kv=%d", (long long) pos0,
+                           (long long) page_size, n_head_kv);
+        std::exit(1);
+    }
     kv_append_kernel<KT><<<dim3((unsigned) T, (unsigned) n_head_kv, 8), 64, 0, (cudaStream_t) stream>>>(
         K, V, pos0, page_table, page_size, k_pool, v_pool, k_q, v_q, k_scale, v_scale,
         host ? *host : basalt::kernels::KvHostPools{}, stage ? *stage : basalt::kernels::KvHostPools{}, n_head_kv);

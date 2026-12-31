@@ -660,6 +660,7 @@ bool PromptRead::read_part(int64_t a0, int64_t b0, std::string& e) {
                 sp1.set_tp_ple_share(nullptr);
                 sp0.should_stop = std::move(fn);
                 sp1.should_stop = nullptr;
+                sp1.back_cells = nullptr;
                 sp1.embd_rows = nullptr;
             }
         } restore{rt_.sp, rt_.tp.sp, stop_fn};
@@ -676,6 +677,7 @@ bool PromptRead::read_part(int64_t a0, int64_t b0, std::string& e) {
             [this, a0, total](const std::function<bool()>& sync_stop, std::string& e1) {
                 const basalt::core::OnDevice on1(rt_.tp.dev);
                 rt_.tp.sp.should_stop = sync_stop;
+                rt_.tp.sp.back_cells = rt_.sp.back_cells;   // backs the slot's side-0 cells to each chunk's end
                 return rt_.tp.sp.run(ids + a0, total, a0, e1);
             },
             [&ple_share] { ple_share.abort(); },

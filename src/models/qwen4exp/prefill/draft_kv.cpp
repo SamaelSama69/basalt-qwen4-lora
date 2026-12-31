@@ -193,6 +193,10 @@ bool Prefill::draft_kv(core::MtpDrafter& mtp, int store_id, int64_t first_needed
             basalt::kernels::fwht256_inplace_cuda(Kc, nb * g.n_head_kv, m.cs);
             basalt::kernels::fwht256_inplace_cuda(Vc, nb * g.n_head_kv, m.cs);
         }
+        if (c0 < 0 || nb < 0 || c0 + nb > st.max_cells) {
+            err = "prefill: draft KV append past the ring cells";
+            return false;
+        }
         if (st.kv_q4) {
             basalt::kernels::kv_append_q4(st.k_q4, st.v_q4, st.page_table, c0, nb, Kc, Vc, s, m.cs, &st.host, nullptr, st.kv_fp4);
         } else {

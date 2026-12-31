@@ -17,6 +17,9 @@ using namespace detail;
 
 bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::string& err) {
     err.clear();
+    back_status = 0;
+    back_message.clear();
+    if (!back_cells) basalt::log::warn("basalt", "prefill run without back_cells (pos0=%lld n=%lld)", (long long) pos0, (long long) n);
     Run run(*this, tokens, n, pos0, err);
     bool ok = false;
     // Early return or exception skips Run::finish(); Chunk has already unwound and joined the
@@ -101,6 +104,16 @@ bool Prefill::Run::execute() {
             return false;
         }
         if (owner.should_stop && owner.should_stop()) { err = "cancelled"; return false; }
+        if (owner.back_cells) {
+            // the chunk appends KV through the page table with no in-kernel bounds check: back its cells to
+            // the chunk's end first, so a trim or a short admission cannot leave it writing unmapped arena
+            // pages. A refusal ends the read at this chunk boundary (the caller waits for room, as at
+            // admission); the serve read maps it from back_status.
+            if (!owner.back_cells(pos0 + c0 + chunk_len(c0))) {
+                err = owner.back_message.empty() ? "prefill: the KV pool cannot back this chunk" : owner.back_message;
+                return false;
+            }
+        }
         Chunk chunk(*this, c0);
         if (!chunk.execute()) return false;
         const int flow = chunk.finish();

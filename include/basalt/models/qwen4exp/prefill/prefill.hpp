@@ -255,6 +255,16 @@ public:
 
     /// Checked before every chunk: true stops the prompt early (`run` returns false with err "cancelled").
     std::function<bool()> should_stop;
+    /// Backs the reading slot's cells to a position before a chunk appends past it (set by the serve read,
+    /// cleared after it): the chunk's KV appends write the elastic arena through the page table with no
+    /// in-kernel bounds check, so a trim or a short admission must not leave them past the backed cells.
+    /// Null: no backing host (standalone runs), and the appends rely on the caller's own backing.
+    std::function<bool(int64_t)> back_cells;   ///< true: the cells to the position are backed
+    /// What back_cells last returned (0 = basalt::model::Status::Ok until one does; by value here so this
+    /// header need not pull in adapter.hpp) and its message: the serve read maps a run that stopped on a
+    /// Refused backing to Refused, so the request waits for room instead of ending on the error.
+    int back_status = 0;
+    std::string back_message;
     /// Layer split, a first stage with `set_keep_last`: checked at each chunk's end (the position reached) before the
     /// chunk is handed on; true keeps that chunk as the last one and ends the run there.
     std::function<bool(int64_t done)> keep_here;

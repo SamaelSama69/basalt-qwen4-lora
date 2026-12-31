@@ -160,6 +160,20 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
     if (!df_rings(b, e)) return 1;
     df_read_sess = b;
     sp.should_stop = [&] { return r.stop && r.stop(); };
+    // every chunk backs the slot's cells to its end before it appends (prefill/run.cpp): admission's
+    // backing can be trimmed to the last turn's positions by the next read, and the chunk grid pads
+    // past the prompt's end - both past what cells_needed's window headroom covers.
+    sp.back_cells = [&](int64_t positions) {
+        const auto r = slot_kv_back(b, positions);
+        sp.back_status = (int) r.status;
+        sp.back_message = r.message;
+        if (r.ok() && basalt::core::session_kv_cells(slot_state(b)) < positions)
+            basalt::log::error("basalt serve", "kv_back chunk: slot %d ok but backed %lld < positions %lld", b,
+                               (long long) basalt::core::session_kv_cells(slot_state(b)), (long long) positions);
+        return r.ok();
+    };
+    sp.back_status = 0;
+    sp.back_message.clear();
     sp.set_ple_warm(ids, r.pos, r.pos + r.n_tokens, last);
     struct Others {
         std::atomic<bool>& f;
@@ -174,6 +188,7 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
     if (!mrope_host.empty() && vis_slot[(size_t) b].range != 0 &&
         !vis_ensure(b, r.pos + r.n_tokens, window, e)) {
         sp.should_stop = nullptr;
+        sp.back_cells = nullptr;
         read_no_split_ = false;
         return 1;
     }
@@ -206,10 +221,11 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
         if (select) vis_select(b); else vis_unselect();
     }, read_window, read_prompt);
     sp.should_stop = nullptr;
+    sp.back_cells = nullptr;
     read_no_split_ = false;
     committed = ok;
     claim_guard.set_keep(ok);   // a completed read's claim stays for read_finish; a failed read rolls it back
-    return ok ? 0 : 1;
+    return ok ? 0 : (sp.back_status == (int) basalt::model::Status::Refused ? 2 : 1);   // a backing refusal waits (BWAIT)
 }
 
 bool Engine::read_windows_ok(int64_t a, int64_t b) const {

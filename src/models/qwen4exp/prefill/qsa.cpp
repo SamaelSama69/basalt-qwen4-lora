@@ -216,6 +216,26 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
     const bool bulk_d2h = staged && !disk_kv && m.history_copy != nullptr && !st.kv_hybrid &&
                           (p0 % s.page_size == 0) && ((p0 + T) % s.page_size == 0);
     const basalt::kernels::KvHostPools* host_w = (disk_kv || bulk_d2h) ? nullptr : &st.host;
+    // the appends below write the page-table pool and the host/staging identity rows with no check inside the
+    // kernels: a chunk reaching past the backed elastic cells writes reserved-but-unmapped arena pages (the
+    // illegal-memory-access class), and past max_cells it overruns the page table, the staging pool (sized by
+    // the primary state's pages) and the host copy alike. Backing grows ahead of reads (score slot_kv_back),
+    // so refusing here only fires on a path that appends past it - cleanly, with the numbers logged.
+    {
+        // the appending state's own arena backing (not session_kv_cells(ss): ss is a make_view copy whose
+        // kv_extra still names the solo session's arenas, so its minimum can under-read this state's)
+        int64_t backed = -1;
+        if (st.kv_arena != nullptr) backed = st.kv_arena->cells();
+        if (st.kv_group != nullptr) backed = backed < 0 ? st.kv_group->cells() : std::min(backed, st.kv_group->cells());
+        const int64_t stage_cells = staged ? ss.qsa_states[ss.qsa_primary()].max_cells : st.max_cells;
+        if (p0 < 0 || T < 0 || p0 + T > st.max_cells || p0 + T > stage_cells || (backed >= 0 && p0 + T > backed)) {
+            basalt::log::error("basalt", "prefill kv append bounds: p0=%lld T=%lld max_cells=%lld stage_cells=%lld backed=%lld",
+                               (long long) p0, (long long) T, (long long) st.max_cells, (long long) stage_cells,
+                               (long long) backed);
+            err = "prefill: KV append past the backed cells";
+            return false;
+        }
+    }
     if (m.qsa_bf16) {   // the default int8 / FP16 KV or NVFP4
         if (st.kv_fp4)
             basalt::kernels::kv_append_fp4_bf16(st.k_q4, st.v_q4, st.page_table, p0, T, m.Kb, m.Vb, s, m.cs,

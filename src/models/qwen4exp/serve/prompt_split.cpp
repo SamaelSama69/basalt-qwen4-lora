@@ -175,6 +175,7 @@ bool PromptRead::read_split(int64_t a0, int64_t b0, const SplitPlan& plan, bool&
     rt_.sp.set_keep_last(true);
     for (PromptStage* st : run) {
         st->sp.should_stop = rt_.sp.should_stop;
+        st->sp.back_cells = rt_.sp.back_cells;   // backs every side's cells to the chunk's end (slot_kv_back)
         if (!rt_.drive.d.usage.empty()) st->sp.route_hist_reset();   // its layers' routed entries, counted apart
     }
     // `BYIELD <slot>` (a shorter request waits): at the end of a chunk's first layers the main card keeps that

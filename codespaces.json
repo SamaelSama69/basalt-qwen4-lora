@@ -1,0 +1,24 @@
+{
+  "sessions": [
+    {
+      "name": "Mistral5-TP-MTP",
+      "description": "Mistral 5 Nano Preview - optimal MTP config (spec4, max-running 1, int8 KV)",
+      "model": "Mistral-5-Nano-Preview-MXFP4",
+      "provider": "openai",
+      "apiBase": "http://192.168.10.3:8988/v1",
+      "apiKey": "basalt-local",
+      "port": 8988,
+      "tags": ["mistral5", "mtp", "optimized"]
+    },
+    {
+      "name": "Qwen4-Base",
+      "description": "Qwen4-35B-A3B base model (openai-compatible API)",
+      "model": "Qwen4-35B-A3B-AWQ-W4A16",
+      "provider": "openai",
+      "apiBase": "http://192.168.10.3:8990/v1",
+      "apiKey": "basalt-local",
+      "port": 8990,
+      "tags": ["qwen4", "base"]
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "$schema": "https://opencode.ai/schemata/opencode.json",
+  "model": {
+    "id": "Mistral-5-Nano-Preview-MXFP4",
+    "provider": "openai",
+    "apiBase": "http://192.168.10.3:8988/v1",
+    "apiKey": "basalt-local",
+    "title": "Mistral-5-Nano (MTP, spec4)",
+    "maxContext": 65536,
+    "reasoning": true
+  },
+  "modes": {
+    "Mistral5": {
+      "model": "Mistral-5-Nano-Preview-MXFP4",
+      "description": "Mistral 5 Nano Preview with optimal MTP (spec4, max-running 1, int8 KV)",
+      "apiKey": "basalt-local",
+      "apiBase": "http://192.168.10.3:8988/v1"
+    }
+  },
+  "rules": [
+    {
+      "pattern": "**/*.basalt",
+      "action": "ignore"
+    }
+  ]
+}

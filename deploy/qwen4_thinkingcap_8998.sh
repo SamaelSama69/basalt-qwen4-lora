@@ -16,7 +16,9 @@
 # is closed, so this instance no longer needs to coexist with it): 64 slots,
 # elastic KV, --checkpoint-pool-mib 8192, --conversation-cache-mib 12288, and
 # the model's default 544 MiB VRAM reserve (no --vram-reserve-mib). The expert
-# cache stays profile-capped at 10240 slots either way.
+# cache stays profile-capped at 10240 slots either way. Parked conversations
+# also spill to a 32 GiB SSD tier (--conversation-cache-disk-mib) that persists
+# across restarts, so a long session restores from disk instead of re-reading.
 # Speed flags match the proven set (dflash2/spec8/prompt-cache6, int8 KV).
 #
 # The engine has NO autostart unit by design (same rule as the 8990 stack):
@@ -46,7 +48,8 @@ ENGINE_ARGS=(
   --max-running 64 --max-context 1048576 --kv int8
   --spec 8 --drafter dflash2 --prompt-cache 6
   --ple-io ram --ram-reserve-mib 4096 --checkpoint-pool-mib 8192
-  --conversation-cache-mib 12288
+  --conversation-cache-mib 12288 --conversation-cache-disk-mib 32768
+  --conversation-cache-dir /home/server/Documents/Sham/basalt-conversation-cache
   --vision dynamic --gpu 0
 )
 

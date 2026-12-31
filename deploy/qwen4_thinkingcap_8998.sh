@@ -12,9 +12,11 @@
 # Qwen4-35B-A3B-AWQ-W4A16) so the existing OpenCode qwen-blackwell entry
 # (:8998) keeps working with an unchanged modelID.
 #
-# VRAM: runs alongside the 8990 stack on the 96 GiB card. Conservative sizing:
-# 8 slots, elastic KV, --vram-reserve-mib 4096 headroom so the expert-cache
-# auto-sizes below what the primary engine's elastic KV still needs.
+# VRAM/sizing: matched to the 8990 stack's launcher (Dec 31: the 8990 engine
+# is closed, so this instance no longer needs to coexist with it): 64 slots,
+# elastic KV, --checkpoint-pool-mib 8192, --conversation-cache-mib 12288, and
+# the model's default 544 MiB VRAM reserve (no --vram-reserve-mib). The expert
+# cache stays profile-capped at 10240 slots either way.
 # Speed flags match the proven set (dflash2/spec8/prompt-cache6, int8 KV).
 #
 # The engine has NO autostart unit by design (same rule as the 8990 stack):
@@ -41,11 +43,10 @@ ENGINE_ARGS=(
   --engine-bin "$BASALT_DIR/bin/basalt"
   --model "$MODEL" --alias "$ALIAS"
   --host "$ENGINE_HOST" --port "$ENGINE_PORT"
-  --max-running 8 --max-context 1048576 --kv int8
+  --max-running 64 --max-context 1048576 --kv int8
   --spec 8 --drafter dflash2 --prompt-cache 6
-  --vram-reserve-mib 4096
-  --ple-io ram --ram-reserve-mib 4096 --checkpoint-pool-mib 4096
-  --conversation-cache-mib 4096
+  --ple-io ram --ram-reserve-mib 4096 --checkpoint-pool-mib 8192
+  --conversation-cache-mib 12288
   --vision dynamic --gpu 0
 )
 
